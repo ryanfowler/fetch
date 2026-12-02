@@ -10,7 +10,7 @@ require (
 	github.com/klauspost/compress v1.20.5
 	github.com/mattn/go-runewidth v0.0.31
 	github.com/quic-go/quic-go v0.66.0
-	github.com/quic-go/webtransport-go v0.13.0
+	github.com/quic-go/webtransport-go v0.14.0
 	github.com/ryanfowler/readability v0.1.1
 	github.com/tinylib/msgp v1.6.5
 	github.com/yuin/goldmark/v2 v2.1.16
