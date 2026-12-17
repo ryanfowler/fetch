@@ -7,7 +7,7 @@ require (
 	github.com/coder/websocket v1.8.16
 	github.com/dunglas/httpsfv v1.1.2
 	github.com/goccy/go-yaml v1.19.2
-	github.com/klauspost/compress v1.20.5
+	github.com/klauspost/compress v1.21.0
 	github.com/mattn/go-runewidth v0.0.33
 	github.com/quic-go/quic-go v0.66.0
 	github.com/quic-go/webtransport-go v0.14.0
