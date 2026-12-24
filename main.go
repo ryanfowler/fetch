@@ -250,6 +250,7 @@ func main() {
 		Proxy:            app.Cfg.Proxy,
 		QueryParams:      app.Cfg.QueryParams,
 		Range:            app.Range,
+		RemoveHeaders:    app.RemoveHeaders,
 		Redirects:        app.Cfg.Redirects,
 		RedirectSchemes:  app.RedirectSchemes,
 		RemoteHeaderName: app.RemoteHeaderName,

@@ -12,6 +12,7 @@ import (
 	"github.com/ryanfowler/fetch/internal/aws"
 	"github.com/ryanfowler/fetch/internal/config"
 	"github.com/ryanfowler/fetch/internal/core"
+	"github.com/ryanfowler/fetch/internal/multipart"
 	"github.com/ryanfowler/fetch/internal/resolver"
 )
 
@@ -59,7 +60,8 @@ type App struct {
 	WTProtocols      []string
 	Method           string
 	MethodExplicit   bool
-	Multipart        []core.KeyVal[string]
+	Multipart        []multipart.Field
+	RemoveHeaders    []string // Generated headers that --from-curl removes.
 	Output           string
 	ProtoDesc        string
 	ProtoFiles       []string
@@ -743,9 +745,12 @@ func (a *App) parseKeyFlag(value string) error {
 
 func (a *App) parseMultipartFlag(value string) error {
 	key, val, _ := strings.Cut(value, "=")
-	key = strings.TrimSpace(key)
-	if strings.HasPrefix(val, "@") {
-		path := val[1:]
+	return a.addMultipartField(multipart.NewField(strings.TrimSpace(key), val))
+}
+
+func (a *App) addMultipartField(field multipart.Field) error {
+	if field.File {
+		path := field.Value
 
 		// Expand '~' to the home directory.
 		if len(path) >= 2 && path[0] == '~' && path[1] == os.PathSeparator {
@@ -754,7 +759,7 @@ func (a *App) parseMultipartFlag(value string) error {
 				return err
 			}
 			path = home + path[1:]
-			val = "@" + path
+			field.Value = path
 		}
 
 		// Validate before opening. Opening a FIFO or another special file can
@@ -773,7 +778,7 @@ func (a *App) parseMultipartFlag(value string) error {
 			return fmt.Errorf("file is not a regular file: '%s'", path)
 		}
 	}
-	a.Multipart = append(a.Multipart, core.KeyVal[string]{Key: key, Val: val})
+	a.Multipart = append(a.Multipart, field)
 	return nil
 }
 

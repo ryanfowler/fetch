@@ -1018,7 +1018,9 @@ type RequestConfig struct {
 	NoEncode    bool // Compatibility override for --no-encode.
 	QueryParams []core.KeyVal[string]
 	Range       []string
-	URL         *url.URL
+	// RemoveHeaders names the headers not to send, including generated ones.
+	RemoveHeaders []string
+	URL           *url.URL
 }
 
 // NewRequest returns an *http.Request given the provided configuration.
@@ -1139,7 +1141,9 @@ func (c *Client) NewRequest(ctx context.Context, cfg RequestConfig) (*http.Reque
 	// Set any provided headers. Clear each defaulted name only before its first
 	// explicit value, then append so repeated headers remain distinct.
 	seenHeaders := make(map[string]struct{}, len(cfg.Headers))
-	acceptEncodingSet := false
+	acceptEncodingSet := slices.ContainsFunc(cfg.RemoveHeaders, func(name string) bool {
+		return strings.EqualFold(name, "Accept-Encoding")
+	})
 	var contentLengths []int64
 	var transferEncodings []string
 	transferEncodingSet := false
@@ -1264,6 +1268,16 @@ func (c *Client) NewRequest(ctx context.Context, cfg RequestConfig) (*http.Reque
 	case cfg.Bearer != "":
 		req.Header.Set("Authorization", "Bearer "+cfg.Bearer)
 		MarkCredentialHeaders(req, "Authorization")
+	}
+
+	for _, name := range cfg.RemoveHeaders {
+		if strings.EqualFold(name, "User-Agent") {
+			// net/http sends its own default when the header is absent. An
+			// empty value suppresses the header.
+			req.Header.Set(name, "")
+			continue
+		}
+		req.Header.Del(name)
 	}
 
 	return req, nil

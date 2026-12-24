@@ -825,7 +825,7 @@ func TestFromCurlMultipartFileValidation(t *testing.T) {
 		if len(app.Multipart) != 1 {
 			t.Fatalf("len(Multipart) = %d, want 1", len(app.Multipart))
 		}
-		if app.Multipart[0].Key != "file" || app.Multipart[0].Val != "@"+path {
+		if app.Multipart[0].Name != "file" || !app.Multipart[0].File || app.Multipart[0].Value != path {
 			t.Fatalf("Multipart[0] = %#v, want file=@%s", app.Multipart[0], path)
 		}
 	})

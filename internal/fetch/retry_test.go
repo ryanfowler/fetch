@@ -870,8 +870,8 @@ func TestRetryableRequestSetsGetBodyForMultipartRedirect(t *testing.T) {
 	}))
 	defer server.Close()
 
-	mp := imultipart.NewMultipart([]core.KeyVal[string]{
-		{Key: "field", Val: "value"},
+	mp := imultipart.NewMultipart([]imultipart.Field{
+		imultipart.NewField("field", "value"),
 	})
 	body, err := mp.Open()
 	if err != nil {

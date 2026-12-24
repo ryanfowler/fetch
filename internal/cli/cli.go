@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"github.com/ryanfowler/fetch/internal/client"
 	"github.com/ryanfowler/fetch/internal/core"
 	"github.com/ryanfowler/fetch/internal/curl"
+	"github.com/ryanfowler/fetch/internal/multipart"
 )
 
 var unixOS = []string{"linux", "darwin", "freebsd", "openbsd", "netbsd", "aix", "dragonfly", "solaris"}
@@ -754,6 +756,15 @@ func (a *App) applyFromCurl(r *curl.Result) error {
 
 	// Headers.
 	for _, h := range r.Headers {
+		if h.Remove {
+			// As in curl, another -H header with a value still applies.
+			if !slices.ContainsFunc(r.Headers, func(other curl.Header) bool {
+				return !other.Remove && strings.EqualFold(other.Name, h.Name)
+			}) {
+				a.RemoveHeaders = append(a.RemoveHeaders, h.Name)
+			}
+			continue
+		}
 		if err := a.Cfg.ParseHeader(h.Name + ": " + h.Value); err != nil {
 			return err
 		}
@@ -822,7 +833,23 @@ func (a *App) applyFromCurl(r *curl.Result) error {
 
 	// Multipart form fields.
 	for _, f := range r.FormFields {
-		if err := a.parseMultipartFlag(f.Name + "=" + f.Value); err != nil {
+		field := multipart.Field{
+			Name:        f.Name,
+			Value:       f.Value,
+			File:        f.Kind != curl.FormText,
+			Filename:    f.Filename,
+			ContentType: f.ContentType,
+		}
+		switch f.Kind {
+		case curl.FormFile:
+			if field.Filename == "" {
+				field.Filename = filepath.Base(f.Value)
+			}
+		case curl.FormFileText:
+			// As in curl, a "<file" part has no file name.
+			field.Filename = ""
+		}
+		if err := a.addMultipartField(field); err != nil {
 			return err
 		}
 	}
@@ -854,6 +881,10 @@ func (a *App) applyFromCurl(r *curl.Result) error {
 	if r.Bearer != "" && r.AWSSigv4 == "" {
 		a.Bearer = r.Bearer
 		a.Basic = nil
+	}
+	// As in curl, a -H header replaces or removes generated credentials.
+	if curlHasHeader(r, "Authorization") {
+		a.Basic, a.Bearer = nil, ""
 	}
 	if r.AWSSigv4 != "" {
 		// curl's --aws-sigv4 uses format "aws:amz:REGION:SERVICE"

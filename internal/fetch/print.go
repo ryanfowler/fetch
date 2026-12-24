@@ -119,7 +119,8 @@ func printRequestMetadataWithURL(p *core.Printer, req *http.Request, httpVersion
 	}
 
 	headers := slices.DeleteFunc(getHeaders(req.Header), func(kv core.KeyVal[string]) bool {
-		return strings.EqualFold(kv.Key, "Host")
+		// net/http does not send an empty User-Agent header.
+		return strings.EqualFold(kv.Key, "Host") || strings.EqualFold(kv.Key, "User-Agent") && kv.Val == ""
 	})
 	// Content-Length and Transfer-Encoding are request metadata, not normally
 	// stored in Request.Header by net/http. Add the values that the transport

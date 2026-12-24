@@ -88,8 +88,8 @@ func TestNewRequestSetsGetBodyForMultipart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mp := imultipart.NewMultipart([]core.KeyVal[string]{
-		{Key: "field", Val: "value"},
+	mp := imultipart.NewMultipart([]imultipart.Field{
+		imultipart.NewField("field", "value"),
 	})
 
 	req, err := NewClient(ClientConfig{}).NewRequest(context.Background(), RequestConfig{

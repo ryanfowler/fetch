@@ -95,7 +95,11 @@ func parseLongFlag(r *Result, name, value string, hasValue bool, rest []string) 
 		if err != nil {
 			return 0, fmt.Errorf("--form requires an argument")
 		}
-		r.FormFields = append(r.FormFields, parseFormField(v))
+		field, err := parseFormField(v)
+		if err != nil {
+			return 0, err
+		}
+		r.FormFields = append(r.FormFields, field)
 		return n, nil
 	case "upload-file":
 		v, n, err := consumeArg()
