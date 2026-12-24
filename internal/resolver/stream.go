@@ -206,8 +206,8 @@ func LookupStreamMessage(ctx context.Context, cfg StreamConfig, name string, typ
 // calls may share the connection and responses may arrive in any order.
 //
 // A server may close the connection before it answers every pipelined query.
-// RFC 7766 then requires the client to retry, so Query sends an unanswered
-// query one more time, on a connection of its own.
+// RFC 7766 section 6.2.4 says that the client should then retry, so Query sends
+// an unanswered query one more time, on a connection of its own.
 func (c *StreamClient) Query(ctx context.Context, name string, typ uint16) (*Message, error) {
 	message, err := c.exchange(ctx, name, typ)
 	if _, lost := errors.AsType[*streamLostError](err); !lost {
