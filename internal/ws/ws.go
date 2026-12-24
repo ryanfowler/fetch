@@ -34,6 +34,10 @@ type Config struct {
 	IsInteractive bool
 }
 
+// peerCloseWait limits how long a failed write waits for the reader to find
+// the close frame of the peer.
+const peerCloseWait = time.Second
+
 // Run starts the bidirectional WebSocket message loop.
 //
 // When stdin is nil (no pipe, just -d), it sends any initial message, then
@@ -61,7 +65,8 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	if cfg.Stdin == nil {
-		return readLoop(ctx, cfg)
+		_, err := readLoop(ctx, cfg)
+		return err
 	}
 	return runBidirectional(ctx, cfg)
 }
@@ -138,8 +143,14 @@ func runBidirectional(ctx context.Context, cfg Config) error {
 	writeDone := make(chan error, 1)
 	go func() { writeDone <- writeLoop(sessionCtx, cfg) }()
 
+	// peerClosed is set before readDone receives the result.
+	var peerClosed bool
 	readDone := make(chan error, 1)
-	go func() { readDone <- readLoop(sessionCtx, cfg) }()
+	go func() {
+		var err error
+		peerClosed, err = readLoop(sessionCtx, cfg)
+		readDone <- err
+	}()
 
 	for {
 		select {
@@ -157,6 +168,25 @@ func runBidirectional(ctx context.Context, cfg Config) error {
 		case err := <-writeDone:
 			if err != nil {
 				closeInput(cfg.Stdin)
+				if _, ok := errors.AsType[*connWriteError](err); ok {
+					// The write also fails when the peer closed the
+					// connection. The reader then finds the close frame after
+					// the messages before it, and that result has the reason.
+					select {
+					case readErr := <-readDone:
+						cancel()
+						_ = cfg.Conn.CloseNow()
+						if ctx.Err() != nil {
+							return contextTerminationError(ctx)
+						}
+						if peerClosed {
+							return readErr
+						}
+						return err
+					case <-time.After(peerCloseWait):
+					case <-ctx.Done():
+					}
+				}
 				stopAndJoinReader(cfg, cancel, readDone)
 				if ctx.Err() != nil {
 					return contextTerminationError(ctx)
@@ -311,8 +341,7 @@ func normalizeCloseError(err error) error {
 	if err == nil || errors.Is(err, net.ErrClosed) {
 		return nil
 	}
-	var closeErr websocket.CloseError
-	if errors.As(err, &closeErr) && (closeErr.Code == websocket.StatusNormalClosure || closeErr.Code == websocket.StatusGoingAway) {
+	if isNormalClosure(websocket.CloseStatus(err)) {
 		return nil
 	}
 	return err

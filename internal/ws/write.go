@@ -14,6 +14,14 @@ import (
 
 const websocketStdinBufferSize = 32 * 1024
 
+// connWriteError is a failed write to the connection. It is distinct from an
+// input error, because a connection that the peer closed also causes it.
+type connWriteError struct{ err error }
+
+func (e *connWriteError) Error() string { return "write WebSocket message: " + e.err.Error() }
+
+func (e *connWriteError) Unwrap() error { return e.err }
+
 // writeLoop reads piped stdin and sends one WebSocket message for each text
 // line, or bounded binary chunks in binary mode. It does NOT call conn.Close;
 // the caller owns connection cleanup.
@@ -115,7 +123,7 @@ func writeMessage(ctx context.Context, conn *websocket.Conn, typ websocket.Messa
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		return fmt.Errorf("write WebSocket message: %w", err)
+		return &connWriteError{err: err}
 	}
 	return nil
 }

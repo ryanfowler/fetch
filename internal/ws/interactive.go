@@ -53,7 +53,8 @@ func runInteractive(ctx context.Context, cfg Config) error {
 		if err := sendInitialMessage(ctx, &cfg); err != nil {
 			return err
 		}
-		return readLoop(ctx, cfg)
+		_, err := readLoop(ctx, cfg)
+		return err
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
