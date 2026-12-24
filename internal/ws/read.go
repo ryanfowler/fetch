@@ -17,16 +17,17 @@ import (
 // readLoop reads messages from the WebSocket and writes them to stdout. The
 // connection library performs the protocol-level read limit check before it
 // returns a message, so this loop never queues an oversized payload.
-func readLoop(ctx context.Context, cfg Config) error {
+// peerClosed reports that a close frame from the peer ended the loop.
+func readLoop(ctx context.Context, cfg Config) (peerClosed bool, err error) {
 	for {
 		typ, data, err := cfg.Conn.Read(ctx)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				// A raw EOF is not a WebSocket close handshake. Keep it
 				// distinct from the normal CloseError path.
-				return fmt.Errorf("abnormal WebSocket closure: %w", err)
+				return false, fmt.Errorf("abnormal WebSocket closure: %w", err)
 			}
-			return handleReadErr(err)
+			return websocket.CloseStatus(err) != -1, handleReadErr(err)
 		}
 
 		var writeErr error
@@ -38,9 +39,9 @@ func readLoop(ctx context.Context, cfg Config) error {
 		}
 		if writeErr != nil {
 			if core.IsBrokenPipe(writeErr) {
-				return nil
+				return false, nil
 			}
-			return writeErr
+			return false, writeErr
 		}
 	}
 }
@@ -117,12 +118,10 @@ func handleReadErr(err error) error {
 		return fmt.Errorf("WebSocket read timed out: %w", err)
 	}
 	if closeErr, ok := errors.AsType[websocket.CloseError](err); ok {
-		switch closeErr.Code {
-		case websocket.StatusNormalClosure, websocket.StatusGoingAway:
+		if isNormalClosure(closeErr.Code) {
 			return nil
-		default:
-			return fmt.Errorf("WebSocket closed abnormally: %w", closeErr)
 		}
+		return fmt.Errorf("WebSocket closed abnormally: %w", closeErr)
 	}
 	if errors.Is(err, io.EOF) {
 		return nil
@@ -133,6 +132,18 @@ func handleReadErr(err error) error {
 		return nil
 	}
 	return err
+}
+
+// isNormalClosure reports whether code ends a session without an error. A
+// close frame can omit the status code; the library then reports
+// StatusNoStatusRcvd.
+func isNormalClosure(code websocket.StatusCode) bool {
+	switch code {
+	case websocket.StatusNormalClosure, websocket.StatusGoingAway, websocket.StatusNoStatusRcvd:
+		return true
+	default:
+		return false
+	}
 }
 
 // isClosedConnErr returns true if the error indicates a closed connection.

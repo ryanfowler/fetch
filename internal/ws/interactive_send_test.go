@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -109,13 +110,13 @@ func TestInteractiveSendDoesNotBlockInput(t *testing.T) {
 		t.Fatal("sendMessage did not start a write")
 	}
 
-	// A second Enter while the write runs keeps the new text.
-	im.editor.setText("next")
-	im.sendMessage(sessionCtx)
-	if got := string(im.editor.buf); got != "next" {
-		t.Fatalf("editor text = %q, want %q", got, "next")
+	// A second Enter while the write runs queues the new text. More text
+	// stays in the editor.
+	im.handleInput(sessionCtx, []byte("next\rtyping"))
+	if len(im.queued) != 1 || im.queued[0] != "next" || im.editor.text() != "typing" {
+		t.Fatalf("queued = %q, editor text = %q", im.queued, im.editor.text())
 	}
-	if im.status != "previous message is still sending" {
+	if im.status != "previous message is still sending; queued: 1" {
 		t.Fatalf("status = %q", im.status)
 	}
 
@@ -138,10 +139,34 @@ func TestInteractiveSendDoesNotBlockInput(t *testing.T) {
 	if im.sending {
 		t.Fatal("sending is still true after finishSend")
 	}
-	// The new text stays; the failed message does not replace it.
-	if got := string(im.editor.buf); got != "next" {
-		t.Fatalf("editor text after failed send = %q, want %q", got, "next")
+	// The new text stays; the failed message does not replace it. The queued
+	// message cannot be sent, and the status counts both.
+	if got := im.editor.text(); got != "typing" {
+		t.Fatalf("editor text after failed send = %q, want %q", got, "typing")
 	}
+	if len(im.queued) != 0 || !strings.HasPrefix(im.status, "send failed, messages discarded: 2: ") {
+		t.Fatalf("queued = %q, status = %q", im.queued, im.status)
+	}
+}
+
+func TestInteractiveSendQueueIsBounded(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, clientConn := dialBlockable(t, ctx)
+	clientConn.block.Store(true)
+	im := newTestInteractiveMode(conn, cancel)
+	im.handleInput(ctx, []byte("first\rsecond\r"))
+
+	im.queuedBytes = maxQueuedSendBytes - queuedSendMessageBytes
+	im.handleInput(ctx, []byte("x\r"))
+	if len(im.queued) != 1 || im.editor.text() != "x" {
+		t.Fatalf("queued = %q, editor text = %q; want the text kept in the editor", im.queued, im.editor.text())
+	}
+	if im.status != "send queue is full" {
+		t.Fatalf("status = %q", im.status)
+	}
+	cancel()
+	<-im.sendDone
 }
 
 func TestInteractiveSendSuccessAndFailureRestoresText(t *testing.T) {

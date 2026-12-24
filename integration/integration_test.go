@@ -3541,6 +3541,38 @@ func TestMain(t *testing.T) {
 		assertBufContains(t, res.stdout, "line2")
 	})
 
+	t.Run("websocket initial message from stdin keeps the session open", func(t *testing.T) {
+		t.Parallel()
+		server := startServer(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.CloseNow()
+			_, data, err := conn.Read(r.Context())
+			if err != nil {
+				return
+			}
+			// Read control frames, so that a close from fetch ends the session.
+			ctx := conn.CloseRead(r.Context())
+			// fetch closes about one second after the EOF of piped messages.
+			// The EOF of an initial message must not have this effect.
+			select {
+			case <-time.After(2500 * time.Millisecond):
+			case <-ctx.Done():
+				return
+			}
+			conn.Write(ctx, websocket.MessageText, append([]byte("late reply to "), data...))
+			conn.Close(websocket.StatusNormalClosure, "done")
+		})
+		defer server.Close()
+
+		wsURL := strings.Replace(server.URL, "http://", "ws://", 1)
+		res := runFetchStdin(t, "subscribe", fetchPath, wsURL, "-d", "@-")
+		assertExitCode(t, 0, res)
+		assertBufEquals(t, res.stdout, "late reply to subscribe\n")
+	})
+
 	t.Run("websocket auth header sent", func(t *testing.T) {
 		t.Parallel()
 		var gotAuth atomic.Pointer[string]
