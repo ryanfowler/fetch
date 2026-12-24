@@ -550,7 +550,8 @@ ca-cert = /path/to/api-ca.crt
 **Default**: `false`
 
 Disable automatic response compression. This is equivalent to
-`compress = off`.
+`compress = off`. A `compress` mode from a higher-precedence scope, such as
+the `--compress` flag or a host section, overrides `no-encode`.
 
 ```ini
 # Disable compression
