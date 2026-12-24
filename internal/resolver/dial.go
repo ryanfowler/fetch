@@ -73,24 +73,26 @@ func RaceCandidates[T any](ctx context.Context, candidates []net.IPAddr, attempt
 		}()
 	}
 
-	next, active := 1, 1
-	launch(0, candidates[0])
+	next, active := 0, 0
 	timer := time.NewTimer(happyEyeballsDelay)
 	defer timer.Stop()
-	var timerC <-chan time.Time = timer.C
+	// launchNext starts the next candidate. The timer runs only while another
+	// candidate remains, so each launch, also one that replaces a failed
+	// attempt, gives its successor a bounded delay.
+	launchNext := func() {
+		launch(next, candidates[next])
+		next++
+		active++
+		if next < len(candidates) {
+			timer.Reset(happyEyeballsDelay)
+		} else {
+			timer.Stop()
+		}
+	}
 	var lastErr error
 	for active > 0 || next < len(candidates) {
-		if active == 0 && next < len(candidates) {
-			launch(next, candidates[next])
-			next++
-			active++
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			timerC = nil
+		if active == 0 {
+			launchNext()
 		}
 		select {
 		case got := <-results:
@@ -115,18 +117,8 @@ func RaceCandidates[T any](ctx context.Context, candidates []net.IPAddr, attempt
 				return got.value, nil
 			}
 			lastErr = got.err
-		case <-timerC:
-			if next < len(candidates) {
-				launch(next, candidates[next])
-				next++
-				active++
-			}
-			if next < len(candidates) {
-				timer.Reset(happyEyeballsDelay)
-				timerC = timer.C
-			} else {
-				timerC = nil
-			}
+		case <-timer.C:
+			launchNext()
 		case <-ctx.Done():
 			state.Store(-2)
 			cancel()
