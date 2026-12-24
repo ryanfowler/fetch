@@ -644,3 +644,78 @@ func TestFormatHTMLEscapedTextDoesNotGrow(t *testing.T) {
 		t.Fatalf("output is %d bytes for %d input bytes", got, len(input))
 	}
 }
+
+func TestFormatHTMLKeepsMeaningfulContent(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "space between inline elements",
+			input: "<p><a href=1>one</a> <a href=2>two</a>\n<b>x</b></p>",
+			want:  "<p><a href=\"1\">one</a> <a href=\"2\">two</a> <b>x</b></p>\n",
+		},
+		{
+			name:  "space around nested inline elements",
+			input: "<a>x</a> <a> <i>y</i> </a>",
+			want:  "<a>x</a> <a> <i>y</i> </a>",
+		},
+		{
+			name:  "no space in the source",
+			input: "<p><b>a</b><i>b</i></p>",
+			want:  "<p><b>a</b><i>b</i></p>\n",
+		},
+		{
+			name:  "layout whitespace next to blocks",
+			input: "<div>\n <b>a</b>\n <p> <i>b</i> </p>\n</div>\n",
+			want:  "<div><b>a</b>\n  <p><i>b</i></p>\n</div>\n",
+		},
+		{
+			name:  "element in pre",
+			input: "<pre><code>    a\n  <span> b </span> <i>c</i>\n</code>\n</pre>",
+			want:  "<pre><code>    a\n  <span> b </span> <i>c</i>\n</code>\n</pre>\n",
+		},
+		{
+			name:  "block, void element, and comment in pre",
+			input: "<pre>a<br>b<!-- c --> <div> d</div>\n</pre>",
+			want:  "<pre>a<br>b<!-- c --> <div> d</div>\n</pre>\n",
+		},
+		{
+			name:  "style in pre",
+			input: "<pre><style>a{b:c}</style></pre>",
+			want:  "<pre><style>a{b:c}</style></pre>\n",
+		},
+		{
+			name:  "self-closing tags in HTML in MathML",
+			input: `<math><mspace/><mtext><i/></mtext></math>`,
+			want:  `<math><mspace/><mtext><i></mtext></math>`,
+		},
+		{
+			name:  "text after pre",
+			input: "<pre> a </pre> <p>  b</p>",
+			want:  "<pre> a </pre>\n<p> b</p>\n",
+		},
+		{
+			name:  "self-closing tags in SVG",
+			input: `<svg><path d="a"/><g><circle r="1"/></g></svg>`,
+			want:  `<svg><path d="a"/><g><circle r="1"/></g></svg>`,
+		},
+		{
+			name:  "self-closing tags in HTML and in HTML in SVG",
+			input: `<span/><svg><foreignObject><i/></foreignObject><path/></svg><b/>`,
+			want:  `<span><svg><foreignobject><i></foreignobject><path/></svg><b>`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := core.TestPrinter(false)
+			if err := FormatHTML([]byte(tt.input), p); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(p.Bytes()); got != tt.want {
+				t.Errorf("FormatHTML() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

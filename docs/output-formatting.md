@@ -145,6 +145,8 @@ Features:
 - Proper indentation of nested elements
 - Syntax highlighting
 - Embedded CSS handling
+- The text in `<pre>` and `<textarea>` is kept exactly, also in nested elements
+- Whitespace between inline elements is kept as one space
 
 ```sh
 fetch example.com
