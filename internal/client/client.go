@@ -1068,11 +1068,7 @@ func (c *Client) NewRequest(ctx context.Context, cfg RequestConfig) (*http.Reque
 		}
 		requestBody = source
 	case len(cfg.Form) > 0:
-		q := make(url.Values, len(cfg.Form))
-		for _, f := range cfg.Form {
-			q.Add(f.Key, f.Val)
-		}
-		source = body.NewBytes([]byte(q.Encode()), "application/x-www-form-urlencoded")
+		source = body.NewBytes([]byte(encodeForm(cfg.Form)), "application/x-www-form-urlencoded")
 		requestBody = source
 	case cfg.Multipart != nil:
 		source = body.NewFactory(cfg.Multipart.Open, -1, cfg.Multipart.ContentType(), true)
@@ -1290,6 +1286,16 @@ func appendQueryParams(raw string, params []core.KeyVal[string]) string {
 	}
 	for _, kv := range params {
 		parts = append(parts, escapeQueryParam(kv.Key)+"="+escapeQueryParam(kv.Val))
+	}
+	return strings.Join(parts, "&")
+}
+
+// encodeForm encodes fields as application/x-www-form-urlencoded. It keeps
+// their order, which url.Values does not.
+func encodeForm(fields []core.KeyVal[string]) string {
+	parts := make([]string, 0, len(fields))
+	for _, kv := range fields {
+		parts = append(parts, url.QueryEscape(kv.Key)+"="+url.QueryEscape(kv.Val))
 	}
 	return strings.Join(parts, "&")
 }

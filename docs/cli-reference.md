@@ -98,7 +98,8 @@ fetch -x @data.xml -m PUT example.com
 
 ### `-f, --form KEY=VALUE`
 
-Send a URL-encoded form body. Can be used multiple times.
+Send a URL-encoded form body. Can be used multiple times. The fields are sent
+in command-line order.
 
 ```sh
 fetch -f username=john -f password=secret -m POST example.com/login
