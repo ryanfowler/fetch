@@ -296,6 +296,11 @@ func TestConvertKeepsBlockStructure(t *testing.T) {
 			want:  "```\na\nb\n\nc\n```\n",
 		},
 		{
+			name:  "indented elements in preformatted text",
+			input: "<pre>\n  <div>a</div>  \n\t<div>  b</div>\n  <div>  </div><div>c<span> </span><p>d</p></div>\n</pre>",
+			want:  "```\n  a  \n\t  b\n    \nc \nd\n```\n",
+		},
+		{
 			name:  "text and a line break next to elements in preformatted text",
 			input: "<pre>a<div>b</div>c<div>d</div><br>e</pre>",
 			want:  "```\na\nb\nc\nd\n\ne\n```\n",

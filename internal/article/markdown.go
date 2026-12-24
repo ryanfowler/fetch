@@ -1056,12 +1056,15 @@ func (r *renderer) rawText(node *html.Node) (string, error) {
 	active := make(map[*html.Node]bool)
 	var out strings.Builder
 	lineStart := true     // out is empty or ends with a newline
+	lineBlank := true     // the last line of out has only spaces and tabs
 	afterElement := false // a block element ended after the last text
 	write := func(text string) error {
 		if text == "" {
 			return nil
 		}
 		lineStart = strings.HasSuffix(text, "\n")
+		lastLine := text[strings.LastIndexByte(text, '\n')+1:]
+		lineBlank = (lineBlank || len(lastLine) < len(text)) && strings.Trim(lastLine, " \t") == ""
 		afterElement = false
 		return appendBounded(&out, text)
 	}
@@ -1090,7 +1093,7 @@ func (r *renderer) rawText(node *html.Node) (string, error) {
 		if current.node.Type == html.TextNode {
 			// The source can also have a newline between the elements. That
 			// newline ends the line, so do not add a second one.
-			if afterElement && current.node.Data != "" && current.node.Data[0] != '\n' {
+			if afterElement && !strings.HasPrefix(strings.TrimLeft(current.node.Data, " \t"), "\n") {
 				if err := startLine(); err != nil {
 					return "", err
 				}
@@ -1104,7 +1107,8 @@ func (r *renderer) rawText(node *html.Node) (string, error) {
 			continue
 		}
 		isBreak := nodeTag(current.node) == "br"
-		if isLine || isBreak && afterElement {
+		// Spaces before an element are its indent, not a line of their own.
+		if afterElement && (isLine || isBreak) || isLine && !lineBlank {
 			if err := startLine(); err != nil {
 				return "", err
 			}
