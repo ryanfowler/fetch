@@ -41,6 +41,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/klauspost/compress/gzip"
 	"github.com/klauspost/compress/zstd"
+	"github.com/quic-go/quic-go/http3"
 	"google.golang.org/protobuf/encoding/protowire"
 	protoMarshal "google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
@@ -1651,6 +1652,29 @@ func TestMain(t *testing.T) {
 		assertExitCode(t, 0, res)
 		assertBufEquals(t, res.stdout, data)
 		assertBufNotContains(t, res.stderr, "zstd")
+	})
+
+	t.Run("zstd compression over HTTP/3", func(t *testing.T) {
+		t.Parallel()
+		target := startHTTP3Server(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "zstd")
+			zw, err := zstd.NewWriter(w)
+			if err != nil {
+				panic(err)
+			}
+			defer zw.Close()
+			_, _ = io.WriteString(zw, `{"a":1}`)
+		})
+		for format, want := range map[string]string{"on": "{\n  \"a\": 1\n}\n", "off": `{"a":1}`} {
+			// The original failure was a race between the end of the body and
+			// its cancellation, so run each case several times.
+			for range 5 {
+				res := runFetch(t, fetchPath, target, "--http", "3", "--insecure", "--format", format)
+				assertExitCode(t, 0, res)
+				assertBufEquals(t, res.stdout, want)
+			}
+		}
 	})
 
 	t.Run("selected compression modes and output files", func(t *testing.T) {
@@ -4326,6 +4350,27 @@ func getFetchVersion(t *testing.T, path string) string {
 
 func startServer(h http.HandlerFunc) *httptest.Server {
 	return httptest.NewServer(h)
+}
+
+// startHTTP3Server serves h over HTTP/3 on a loopback address and returns its
+// URL.
+func startHTTP3Server(t *testing.T, h http.HandlerFunc) string {
+	t.Helper()
+	certServer := httptest.NewUnstartedServer(nil)
+	certServer.StartTLS()
+	tlsConfig := http3.ConfigureTLSConfig(certServer.TLS)
+	certServer.Close()
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http3.Server{Handler: h, TLSConfig: tlsConfig}
+	go func() { _ = server.Serve(conn) }()
+	t.Cleanup(func() {
+		_ = server.Close()
+		_ = conn.Close()
+	})
+	return "https://" + conn.LocalAddr().String()
 }
 
 type reflectionGRPCServer struct {
