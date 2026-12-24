@@ -50,6 +50,7 @@ func IsValidName(name string) bool {
 type SessionCookie struct {
 	Name     string    `json:"name"`
 	Value    string    `json:"value"`
+	Quoted   bool      `json:"quoted,omitzero"`
 	Domain   string    `json:"domain"`
 	HostOnly bool      `json:"host_only,omitzero"`
 	Path     string    `json:"path,omitzero"`
@@ -614,6 +615,7 @@ func (s *Session) Jar() http.CookieJar {
 		hc := &http.Cookie{
 			Name:     c.Name,
 			Value:    c.Value,
+			Quoted:   c.Quoted,
 			Path:     c.Path,
 			Expires:  c.Expires,
 			Secure:   c.Secure,
@@ -761,6 +763,7 @@ func sessionCookieFromSetCookie(u *url.URL, c *http.Cookie, now time.Time) (Sess
 	sc := SessionCookie{
 		Name:     c.Name,
 		Value:    c.Value,
+		Quoted:   c.Quoted,
 		Domain:   domain,
 		HostOnly: hostOnly,
 		Path:     cookiePath(u.Path, c.Path),
