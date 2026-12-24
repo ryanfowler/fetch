@@ -1,6 +1,9 @@
 package body
 
-import "io"
+import (
+	"io"
+	"sync/atomic"
+)
 
 // Stream is a single-read response pipeline. Tee writers observe the bytes
 // as they pass through; consumers never need to reread the response body.
@@ -8,6 +11,7 @@ import "io"
 type Stream struct {
 	source io.ReadCloser
 	tees   []io.Writer
+	atEOF  atomic.Bool
 }
 
 func NewStream(source io.ReadCloser) *Stream {
@@ -24,6 +28,9 @@ func (s *Stream) AddTee(w io.Writer) {
 
 func (s *Stream) Read(p []byte) (int, error) {
 	n, readErr := s.source.Read(p)
+	if readErr == io.EOF {
+		s.atEOF.Store(true)
+	}
 	for _, tee := range s.tees {
 		if n == 0 {
 			break
@@ -38,6 +45,10 @@ func (s *Stream) Read(p []byte) (int, error) {
 	}
 	return n, readErr
 }
+
+// AtEOF reports whether the consumer read the complete body. The trailers of a
+// response are available only then. It is safe to call AtEOF during a Read.
+func (s *Stream) AtEOF() bool { return s.atEOF.Load() }
 
 func (s *Stream) Close() error { return s.source.Close() }
 

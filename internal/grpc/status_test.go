@@ -134,6 +134,13 @@ func TestParseStatus(t *testing.T) {
 			wantCode:    Internal,
 			wantMessage: "bad%zzmessage",
 		},
+		{
+			name:        "partly invalid percent-encoded message",
+			grpcStatus:  "13",
+			grpcMessage: "100% bad%3A%20%zz%E2%82%AC%2",
+			wantCode:    Internal,
+			wantMessage: "100% bad: %zz\u20ac%2",
+		},
 	}
 
 	for _, tt := range tests {

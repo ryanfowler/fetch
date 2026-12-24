@@ -2044,6 +2044,7 @@ func TestMain(t *testing.T) {
 			copy(framedResp[5:], respData)
 
 			w.Header().Set("Content-Type", "application/grpc+proto")
+			w.Header().Set(http.TrailerPrefix+"Grpc-Status", "0")
 			w.WriteHeader(200)
 			w.Write(framedResp)
 		})
@@ -4813,6 +4814,7 @@ func writeGRPCFrameResponse(w http.ResponseWriter, payload []byte) {
 	frame := make([]byte, 5+len(payload))
 	binary.BigEndian.PutUint32(frame[1:5], uint32(len(payload)))
 	copy(frame[5:], payload)
+	w.Header().Set(http.TrailerPrefix+"Grpc-Status", "0")
 	w.WriteHeader(http.StatusOK)
 	w.Write(frame)
 }

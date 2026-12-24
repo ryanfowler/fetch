@@ -437,7 +437,7 @@ Requests advertise gzip response-message support with `grpc-accept-encoding: gzi
 
 Each gRPC frame has a strict five-byte header. The compressed flag must be `0` or `1`, and encoded and decompressed messages are limited to 64 MiB. Truncated frames and invalid lengths fail before an unchecked allocation.
 
-`fetch` reads the final gRPC status from trailers after the response body is consumed. Trailers-only responses are read from initial headers. A non-OK gRPC status (for example, `INTERNAL` or `NOT_FOUND`) is printed to stderr and sets the exit code to 1, even when the HTTP status is 200. `grpc-message` is escaped in terminal diagnostics.
+`fetch` reads the final gRPC status from trailers after the response body is consumed. Trailers-only responses are read from initial headers. A non-OK gRPC status (for example, `INTERNAL` or `NOT_FOUND`) is printed to stderr and sets the exit code to 1, even when the HTTP status is 200. If a complete HTTP 200 response has no gRPC status, `fetch` reports `UNKNOWN` and exits with code 1. `grpc-message` is escaped in terminal diagnostics.
 
 ## Client Streaming
 

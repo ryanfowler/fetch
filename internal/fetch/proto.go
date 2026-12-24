@@ -19,11 +19,20 @@ import (
 	"github.com/ryanfowler/fetch/internal/proto"
 )
 
-// checkGRPCStatus checks gRPC status from trailers (or headers for
-// trailers-only responses) and prints an error to stderr if the status
-// is non-OK. Returns the updated exit code.
-func checkGRPCStatus(r *Request, resp *http.Response, exitCode int) int {
+// checkGRPCStatus prints a gRPC error status and returns the exit code.
+// complete reports whether the response body was read to its end. A complete
+// response must have a status, so the gRPC specification gives one without a
+// status the UNKNOWN code. An HTTP error status already explains the failure.
+func checkGRPCStatus(r *Request, resp *http.Response, exitCode int, complete bool) int {
+	if !complete {
+		// A pager that closed early can leave a read of the body in progress,
+		// and that read can set the trailers.
+		resp = &http.Response{StatusCode: resp.StatusCode, Header: resp.Header}
+	}
 	status := grpcStatusFromResponse(resp)
+	if status == nil && complete && resp.StatusCode == http.StatusOK && !hasGRPCStatus(resp) {
+		status = &fetchgrpc.Status{Code: fetchgrpc.Unknown, Message: "the server did not send a grpc-status"}
+	}
 	if status == nil {
 		return exitCode
 	}

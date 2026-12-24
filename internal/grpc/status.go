@@ -1,9 +1,10 @@
 package grpc
 
 import (
+	"encoding/hex"
 	"fmt"
-	"net/url"
 	"strconv"
+	"strings"
 )
 
 // Status represents a gRPC status.
@@ -84,10 +85,26 @@ func ParseStatus(grpcStatus, grpcMessage string) *Status {
 			code = Code(n)
 		}
 	}
-	if grpcMessage != "" {
-		if decoded, err := url.PathUnescape(grpcMessage); err == nil {
-			grpcMessage = decoded
-		}
+	return &Status{Code: code, Message: decodeMessage(grpcMessage)}
+}
+
+// decodeMessage decodes the percent-encoding of a grpc-message value. The gRPC
+// specification says that a receiver must not reject or discard an invalid
+// value, so an invalid sequence stays as it is.
+func decodeMessage(s string) string {
+	if !strings.Contains(s, "%") {
+		return s
 	}
-	return &Status{Code: code, Message: grpcMessage}
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			if b, err := hex.DecodeString(s[i+1 : i+3]); err == nil {
+				out = append(out, b[0])
+				i += 2
+				continue
+			}
+		}
+		out = append(out, s[i])
+	}
+	return string(out)
 }
