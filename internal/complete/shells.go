@@ -38,18 +38,43 @@ func (b Bash) Name() string {
 
 func (b Bash) Register() string {
 	return `_fetch_complete() {
-  local cur prev_tokens
-  cur="${COMP_WORDS[COMP_CWORD]}"
-  prev_tokens=("${COMP_WORDS[@]:0:COMP_CWORD}")
+  # Bash also splits words at "=", ":", and "@". Join these parts again, so
+  # that "--format=js" is one word. Whitespace is between separate words.
+  local rest="$COMP_LINE" word prev="" prefix="" i
+  local -a tokens=()
+  for ((i = 0; i <= COMP_CWORD; i++)); do
+    word="${COMP_WORDS[i]}"
+    if [[ $i -gt 0 && "$rest" != [[:space:]]* && ("$word" == [=:@]* || "$prev" == *[=:@]) ]]; then
+      prefix="${tokens[${#tokens[@]}-1]}"
+      tokens[${#tokens[@]}-1]+="$word"
+    else
+      prefix=""
+      tokens+=("$word")
+    fi
+    prev="$word"
+    rest="${rest#"${rest%%[![:space:]]*}"}"
+    rest="${rest#"$word"}"
+  done
+  # Bash replaces only the text after the last separator, so a candidate must
+  # not contain the text before it.
+  if [[ "$word" == [=:@]* && "$word" != *[!=:@]* && "$COMP_WORDBREAKS" == *"${word:0:1}"* ]]; then
+    prefix+="$word"
+  fi
+  # Bash also replaces an "@" that is directly before the text.
+  prefix="${prefix%@}"
   local line
   COMPREPLY=()
   # Read one candidate per line. An unquoted $(...) array would split and
   # glob-expand the candidates.
   while IFS= read -r line; do
-    COMPREPLY+=("$line")
-  done < <(fetch --complete=bash -- "${prev_tokens[@]}" "$cur")
+    if [[ "$line" == "$prefix"* ]]; then
+      COMPREPLY+=("${line#"$prefix"}")
+    fi
+  done < <(fetch --complete=bash -- "${tokens[@]}")
 }
-complete -o nosort -o nospace -F _fetch_complete fetch`
+# Bash before 4.4, as on macOS, does not have "nosort".
+complete -o nosort -o nospace -F _fetch_complete fetch 2>/dev/null ||
+  complete -o nospace -F _fetch_complete fetch`
 }
 
 func (b Bash) Complete(vals []core.KeyVal[string]) string {

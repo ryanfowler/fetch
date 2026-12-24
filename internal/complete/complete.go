@@ -283,11 +283,9 @@ func completePath(prefix, orig string) []core.KeyVal[string] {
 	}
 
 	// Parse the path's base to know what to filter on.
-	var base string
-	if path != "" && !strings.HasSuffix(path, string(os.PathSeparator)) {
-		base = filepath.Base(path)
-	}
+	base := typedBase(path)
 
+	typedDir := orig[:len(orig)-len(typedBase(orig))]
 	var out []core.KeyVal[string]
 	for _, entry := range entries {
 		name := entry.Name()
@@ -302,8 +300,9 @@ func completePath(prefix, orig string) []core.KeyVal[string] {
 			continue
 		}
 
-		// Format the completion using the original file path.
-		file := filepath.Join(filepath.Dir(orig), name)
+		// Keep the directory as the user typed it, also "./". Shells offer
+		// only the candidates that start with the current word.
+		file := typedDir + name
 		if entry.IsDir() {
 			file = file + string(os.PathSeparator)
 		}
@@ -313,6 +312,18 @@ func completePath(prefix, orig string) []core.KeyVal[string] {
 		})
 	}
 	return out
+}
+
+// typedBase returns the part of path after its last separator, or after its
+// Windows drive.
+func typedBase(path string) string {
+	path = path[len(filepath.VolumeName(path)):]
+	for i := len(path) - 1; i >= 0; i-- {
+		if os.IsPathSeparator(path[i]) {
+			return path[i+1:]
+		}
+	}
+	return path
 }
 
 func allFlags(flags []cli.Flag) []core.KeyVal[string] {
