@@ -37,6 +37,7 @@ type connectionMetrics struct {
 	tcpDials    map[string][]time.Time
 	tcpDur      time.Duration
 	tcpDurKnown bool
+	quic        bool // the selected connection uses QUIC
 
 	// TLS handshake timing. httptrace does not include the connection in its
 	// TLS hooks, so only one handshake is tracked at a time. A second start is
@@ -66,6 +67,7 @@ type connTimings struct {
 	tlsDur    time.Duration
 	ttfbStart time.Time
 	ttfbDur   time.Duration
+	quic      bool // tcpDur is the time of the QUIC connection, with TLS
 	reused    bool
 	remoteIP  string
 }
@@ -104,6 +106,7 @@ func (m *connectionMetrics) ConnectionSelected(t client.DialTiming) {
 	m.tcpDur = t.ConnectDuration
 	m.tcpDurKnown = !t.ConnectStart.IsZero()
 	m.tcpDials = nil
+	m.quic = t.QUIC
 	m.tlsStart = t.TLSStart
 	m.tlsDur = t.TLSDuration
 	m.tlsActive = false
@@ -125,6 +128,7 @@ func (m *connectionMetrics) snapshot() connTimings {
 		tlsDur:    m.tlsDur,
 		ttfbStart: m.ttfbStart,
 		ttfbDur:   m.ttfbDur,
+		quic:      m.quic,
 		reused:    m.reused,
 		remoteIP:  m.remoteIP,
 	}
@@ -157,6 +161,7 @@ func newDebugTrace(p *core.Printer) (*httptrace.ClientTrace, *connectionMetrics)
 			m.tlsDurKnown = false
 			m.ttfbStart = time.Time{}
 			m.ttfbDur = 0
+			m.quic = false
 			m.reused = false
 			m.remoteIP = ""
 		},
@@ -258,7 +263,12 @@ func newDebugTrace(p *core.Printer) (*httptrace.ClientTrace, *connectionMetrics)
 				p.WriteInfoPrefix()
 				p.Set(core.Bold)
 				p.Set(core.Yellow)
-				p.WriteString("TCP")
+				if network == "udp" {
+					// This is a QUIC connection or a DNS socket.
+					p.WriteString("UDP")
+				} else {
+					p.WriteString("TCP")
+				}
 				p.Reset()
 				p.WriteString(": ")
 				p.WriteString(core.TerminalSafeText(addr))

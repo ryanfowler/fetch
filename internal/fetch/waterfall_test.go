@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ryanfowler/fetch/internal/client"
 	"github.com/ryanfowler/fetch/internal/core"
 )
 
@@ -59,6 +60,42 @@ func TestBuildPhases_HTTPOnly(t *testing.T) {
 	for _, ph := range phases {
 		if ph.label == "TLS" {
 			t.Error("TLS phase should not be present for HTTP")
+		}
+	}
+}
+
+func TestBuildPhases_QUIC(t *testing.T) {
+	trace, m := newDebugTrace(nil)
+	start := time.Now()
+	// The handshake is a part of the QUIC connection time.
+	m.ConnectionSelected(client.DialTiming{
+		ConnectStart:    start,
+		ConnectDuration: 20 * time.Millisecond,
+		TLSStart:        start.Add(time.Millisecond),
+		TLSDuration:     19 * time.Millisecond,
+		QUIC:            true,
+	})
+	phases := buildPhases(m, nil)
+	if len(phases) != 1 || phases[0].label != "TLS" || phases[0].dur != 19*time.Millisecond {
+		t.Fatalf("phases = %+v, want only TLS with 19ms", phases)
+	}
+
+	// The next request of a redirect chain can use TCP.
+	trace.GetConn("example.com:443")
+	m.ConnectionSelected(client.DialTiming{ConnectStart: start, ConnectDuration: time.Millisecond})
+	if phases := buildPhases(m, nil); len(phases) != 1 || phases[0].label != "TCP" {
+		t.Fatalf("phases = %+v, want only TCP", phases)
+	}
+}
+
+func TestDebugTraceNamesTheTransport(t *testing.T) {
+	for network, want := range map[string]string{"tcp": "TCP: ", "udp": "UDP: "} {
+		p := core.TestPrinter(false)
+		trace, _ := newDebugTrace(p)
+		trace.ConnectStart(network, "192.0.2.1:443")
+		trace.ConnectDone(network, "192.0.2.1:443", nil)
+		if got := string(p.Bytes()); !strings.Contains(got, want+"192.0.2.1:443") {
+			t.Errorf("trace for %s = %q, want %q", network, got, want)
 		}
 	}
 }

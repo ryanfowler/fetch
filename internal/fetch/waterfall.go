@@ -72,7 +72,8 @@ func buildPhases(m *connectionMetrics, body *timedReader) []phase {
 		if !t.dnsStart.IsZero() {
 			phases = append(phases, phase{"DNS", core.Cyan, t.dnsDur})
 		}
-		if !t.tcpStart.IsZero() {
+		// The TLS phase covers the setup of a QUIC connection.
+		if !t.tcpStart.IsZero() && !t.quic {
 			phases = append(phases, phase{"TCP", core.Green, t.tcpDur})
 		}
 		if !t.tlsStart.IsZero() {
