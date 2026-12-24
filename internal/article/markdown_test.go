@@ -241,3 +241,65 @@ func FuzzConvertMalformedDOM(f *testing.F) {
 		}
 	})
 }
+
+func TestConvertKeepsBlockStructure(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name: "blocks in a definition",
+			input: "<dl><dt>foo(<i>x</i>)</dt><dd><p>First para.</p><p>Second para.</p>" +
+				"<pre>def f():\n    return 1\n</pre><ul><li>a</li><li>b</li></ul></dd><dt>bar</dt><dd>text</dd></dl>",
+			want: "foo(*x*)\n\nFirst para.\n\nSecond para.\n\n```\ndef f():\n    return 1\n```\n\n- a\n- b\n\nbar\n\ntext\n",
+		},
+		{
+			name:  "blocks in a caption",
+			input: `<figure><img src="a.png" alt="A"><figcaption><p>one</p><p>two</p></figcaption></figure>`,
+			want:  "![A](a.png)\n\none\n\ntwo\n",
+		},
+		{
+			name: "blocks in table cells",
+			input: "<table><tr><th>A</th><th>B</th></tr><tr><td><p>one</p><p>two</p></td><td>x<ul><li>y</li><li>z</li></ul></td></tr>" +
+				"<tr><td><div><pre>a  b\nc\n</pre></div></td><td>1<br>2 <br> 3</td></tr></table>",
+			want: "| A | B |\n| --- | --- |\n| one two | x y z |\n| `a  b c` | 1 2 3 |\n",
+		},
+		{
+			name:  "blocks in a link",
+			input: `<div><a href="/x"><h3>Title</h3><p>text</p></a></div>`,
+			want:  "[Title text](/x)\n",
+		},
+		{
+			name:  "blocks in an unknown element in a list item",
+			input: "<ul><li><x-note><p>First</p><p>Second</p></x-note></li></ul>",
+			want:  "- First\n  \n  Second\n",
+		},
+		{
+			name:  "line breaks in preformatted text",
+			input: "<pre>line1<br>line2<br/>\n<b>line4</b></pre>",
+			want:  "```\nline1\nline2\n\nline4\n```\n",
+		},
+		{
+			name:  "line break in a heading",
+			input: "<h2>Foo<br>Bar <br> baz</h2>",
+			want:  "## Foo Bar baz\n",
+		},
+		{
+			name:  "line breaks next to spaces",
+			input: "<p>12 Main St <br> Springfield <br>\nIL <span><br>USA</span></p>",
+			want:  "12 Main St  \nSpringfield  \nIL  \nUSA\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Convert(parseDocument(t, "<main>"+tt.input+"</main>"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("Convert() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
