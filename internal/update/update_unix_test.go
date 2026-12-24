@@ -5,11 +5,18 @@ package update
 import (
 	"archive/tar"
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/gzip"
 	"github.com/ryanfowler/fetch/internal/core"
@@ -141,18 +148,19 @@ func TestSelfReplaceIsAtomicAndRejectsSymlink(t *testing.T) {
 	if err := os.WriteFile(target, []byte("old"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(candidate, []byte("new"), 0644); err != nil {
+	const newContent = "#!/bin/sh\necho fetch v1.2.3\n"
+	if err := os.WriteFile(candidate, []byte(newContent), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := selfReplace(target, candidate); err != nil {
+	if err := selfReplace(t.Context(), target, candidate); err != nil {
 		t.Fatalf("selfReplace: %v", err)
 	}
 	got, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != "new" {
-		t.Fatalf("target = %q, want new", got)
+	if string(got) != newContent {
+		t.Fatalf("target = %q, want %q", got, newContent)
 	}
 	info, err := os.Stat(target)
 	if err != nil {
@@ -166,8 +174,61 @@ func TestSelfReplaceIsAtomicAndRejectsSymlink(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if err := selfReplace(link, candidate); !errors.Is(err, fileutil.ErrSymlinkTarget) {
+	if err := selfReplace(t.Context(), link, candidate); !errors.Is(err, fileutil.ErrSymlinkTarget) {
 		t.Fatalf("selfReplace symlink error = %v, want %v", err, fileutil.ErrSymlinkTarget)
+	}
+}
+
+// TestUpdateValidatesCandidateBesideDestination uses a candidate that runs
+// only in the installation directory, as if the temporary directory were on a
+// file system mounted with noexec.
+func TestUpdateValidatesCandidateBesideDestination(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "fetch")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\necho fetch v1.0.0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	candidate := "#!/bin/sh\ncase \"$0\" in '" + dir + "'/*) echo fetch v9.9.9 ;; *) exit 126 ;; esac\n"
+	archive := createTarGz(t, "fetch", []byte(candidate))
+	name := "fetch-v9.9.9-" + runtime.GOOS + "-" + runtime.GOARCH + ".tar.gz"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/archive":
+			_, _ = w.Write(archive)
+		case "/checksum":
+			fmt.Fprintf(w, "%x\n", sha256.Sum256(archive))
+		default:
+			fmt.Fprintf(w, `{"tag_name":"v9.9.9","assets":[{"name":%q,"browser_download_url":"http://%s/archive"},{"name":%q,"browser_download_url":"http://%s/checksum"}]}`,
+				name, r.Host, name+".sha256", r.Host)
+		}
+	}))
+	defer server.Close()
+	cache := t.TempDir()
+	t.Setenv("HOME", cache)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("FETCH_INTERNAL_UPDATE_URL", server.URL)
+	previous := executablePath
+	executablePath = func() (string, error) { return target, nil }
+	defer func() { executablePath = previous }()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := update(ctx, core.TestPrinter(false), 0, true, false, NetworkConfig{}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != candidate {
+		t.Fatalf("target = %q, want the candidate", got)
 	}
 }
 

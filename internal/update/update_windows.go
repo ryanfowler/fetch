@@ -4,6 +4,7 @@ package update
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -183,11 +184,11 @@ func init() {
 		os.Exit(1)
 	}
 
-	if err := reconcileReplacementJournal(origPath, ""); err != nil {
-		os.Exit(1)
-	}
+	reconcileErr := retryWhileInUse(func() error { return reconcileReplacementJournal(origPath, "") })
+	// Delete this helper even if the recovery failed. A later start repeats
+	// the recovery, because the journal remains.
 	targetPath := strings.TrimSuffix(origPath, replacementJournalSuffix)
-	if targetPath == origPath || scheduleFileDeletionAfterExit(targetPath, exePath) != nil {
+	if targetPath == origPath || scheduleFileDeletionAfterExit(targetPath, exePath) != nil || reconcileErr != nil {
 		os.Exit(1)
 	}
 	os.Exit(0)
@@ -212,23 +213,45 @@ func runHelperDeletion(data string) {
 	if err != nil {
 		os.Exit(1)
 	}
+	err = retryWhileInUse(func() error { return windows.DeleteFile(pathUTF16) })
+	if err != nil && !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// retryWhileInUse calls op until it succeeds, or for up to 5 seconds while
+// it fails because a file is in use. Windows can keep an executable in use
+// for a short time after its process exits.
+func retryWhileInUse(op func() error) error {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		err = windows.DeleteFile(pathUTF16)
-		if err == nil || errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
-			os.Exit(0)
-		}
-		if (!errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED)) || time.Now().After(deadline) {
-			os.Exit(1)
+		err := op()
+		inUse := errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED)
+		if !inUse || time.Now().After(deadline) {
+			return err
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-// selfReplace stages beside the target, moves the running target aside, and
-// installs the complete staged file. Windows cannot rename an executable that
-// is still running, so the old file is scheduled for cleanup after exit.
-func selfReplace(exePath, newExePath string) error {
+// removeLeftoverHelpers removes recovery helpers that did not delete
+// themselves, for example because of a shutdown. A helper that still runs
+// is in use, so its removal fails and it deletes itself later.
+func removeLeftoverHelpers(dir string) {
+	paths, _ := filepath.Glob(filepath.Join(dir, ".fetch.*"+selfDeleteSuffix))
+	for _, path := range paths {
+		if validReplacementTempName(filepath.Base(path), selfDeleteSuffix) {
+			_ = os.Remove(path)
+		}
+	}
+}
+
+// selfReplace stages beside the target, checks that the staged file runs,
+// moves the running target aside, and installs the complete staged file.
+// Windows cannot remove an executable that is still running, so the old file
+// is scheduled for cleanup after exit.
+func selfReplace(ctx context.Context, exePath, newExePath string) error {
 	journalPath := exePath + replacementJournalSuffix
 	if err := reconcileReplacementJournal(journalPath, ""); err != nil {
 		return fmt.Errorf("recover interrupted replacement: %w", err)
@@ -255,12 +278,13 @@ func selfReplace(exePath, newExePath string) error {
 	}
 
 	dir := filepath.Dir(exePath)
+	removeLeftoverHelpers(dir)
 	tempExePath := createTempFilePath(dir, tempSuffix)
 	if err := copyFile(tempExePath, newExePath); err != nil {
 		return err
 	}
-	defer os.Remove(tempExePath)
-	if err := os.Chmod(tempExePath, 0755); err != nil {
+	defer retryWhileInUse(func() error { return os.Remove(tempExePath) })
+	if err := validateStagedExecutable(ctx, tempExePath); err != nil {
 		return err
 	}
 
@@ -444,6 +468,7 @@ func reconcileReplacementJournal(journalPath, currentExePath string) error {
 		return nil
 	}
 	dir := filepath.Dir(journalPath)
+	removeLeftoverHelpers(dir)
 	stagedPath := filepath.Join(dir, journal.Staged)
 	relocatedPath := filepath.Join(dir, journal.Relocated)
 	if currentExePath != "" && !samePath(currentExePath, targetPath) && !samePath(currentExePath, relocatedPath) {

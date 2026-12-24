@@ -144,6 +144,37 @@ func TestValidateStagedExecutableSharesProbe(t *testing.T) {
 	}
 }
 
+func TestSelfReplaceKeepsExecutableWhenCandidateIsInvalid(t *testing.T) {
+	helper := buildProbeHelper(t)
+	t.Setenv("FETCH_PROBE_HELPER_MODE", "unrelated")
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, getFetchFilename())
+	if err := os.WriteFile(target, []byte("old"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := selfReplace(t.Context(), target, helper); err == nil || !strings.Contains(err.Error(), "validate staged executable") {
+		t.Fatalf("selfReplace error = %v, want a validation error", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "old" {
+		t.Fatalf("target = %q, want the old executable", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("installation directory = %v, want only the old executable", entries)
+	}
+}
+
 func buildProbeHelper(t *testing.T) string {
 	t.Helper()
 	probeHelperOnce.Do(func() {

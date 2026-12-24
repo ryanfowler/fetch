@@ -325,11 +325,7 @@ func updateInner(ctx context.Context, p *core.Printer, silent bool, dryRun bool,
 	}
 
 	// Replace the current executable in-place.
-	src := filepath.Join(tempDir, getFetchFilename())
-	if err := validateStagedExecutable(ctx, src); err != nil {
-		return fmt.Errorf("extraction: validate staged executable: %w", err)
-	}
-	err = selfReplace(exePath, src)
+	err = selfReplace(ctx, exePath, filepath.Join(tempDir, getFetchFilename()))
 	if err != nil {
 		var committed *fileutil.CommittedError
 		if errors.As(err, &committed) {
@@ -360,9 +356,16 @@ func getExeVersion(ctx context.Context, path string) (string, error) {
 }
 
 // validateStagedExecutable checks the candidate before it can replace the
-// running binary. The command receives no stdin and its output is bounded so
-// a malicious or broken candidate cannot hang or exhaust the updater.
-func validateStagedExecutable(parent context.Context, path string) error {
+// running binary. Call it for the file beside the destination: the temporary
+// directory can be on a file system that does not permit execution. The
+// command receives no stdin and its output is bounded so a malicious or broken
+// candidate cannot hang or exhaust the updater.
+func validateStagedExecutable(parent context.Context, path string) (err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("validate staged executable: %w", err)
+		}
+	}()
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err

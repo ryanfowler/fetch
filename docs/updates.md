@@ -38,7 +38,10 @@ release: when the current version is newer than the latest release, as for a
 build from the main branch, they report this and do nothing. Metadata is limited to 1 MiB, checksum
 sidecars to 1 KiB, and archives to 128 MiB. Archive contents are bounded to
 128 entries and 512 MiB unpacked data. The archive is not opened until checksum
-verification succeeds.
+verification succeeds. Before the replacement, `fetch` runs the new executable
+with `--version` in the installation directory. Thus, the temporary directory
+can be on a file system mounted with `noexec`. If this check fails, the current
+executable stays in place.
 
 Update requests inherit only operational proxy, DNS, CA, connect-timeout, and
 request-timeout settings. They do not inherit origin headers, cookies, sessions,

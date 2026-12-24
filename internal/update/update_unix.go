@@ -4,6 +4,7 @@ package update
 
 import (
 	"archive/tar"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -112,10 +113,10 @@ func unpackArtifactFile(dir string, archive *os.File, size int64) error {
 	return unpackArtifact(dir, archive)
 }
 
-// selfReplace stages the new executable beside the destination and performs
-// one checked rename. The final rename is atomic on Unix and never follows a
-// destination symlink.
-func selfReplace(exePath, newExePath string) error {
+// selfReplace stages the new executable beside the destination, checks that
+// it runs there, and performs one checked rename. The final rename is atomic
+// on Unix and never follows a destination symlink.
+func selfReplace(ctx context.Context, exePath, newExePath string) error {
 	if err := validateReplacementDirectory(exePath); err != nil {
 		return err
 	}
@@ -154,6 +155,7 @@ func selfReplace(exePath, newExePath string) error {
 		_ = staged.Close()
 		return err
 	}
+	// Set the mode before the sync, so that it is durable when the rename is.
 	if err := staged.Chmod(0755); err != nil {
 		_ = staged.Close()
 		return err
@@ -163,6 +165,9 @@ func selfReplace(exePath, newExePath string) error {
 		return err
 	}
 	if err := staged.Close(); err != nil {
+		return err
+	}
+	if err := validateStagedExecutable(ctx, stagedPath); err != nil {
 		return err
 	}
 	if err := fileutil.AtomicReplaceFileNoSymlink(stagedPath, exePath); err != nil {

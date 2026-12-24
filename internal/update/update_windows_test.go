@@ -253,6 +253,14 @@ func TestReplacementRecoveryChildInheritsParentHandle(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Keep the old executable in use, as another fetch process can do. The
+	// recovery child must retry its removal.
+	inUse, err := os.Open(relocated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inUse.Close()
+
 	helperPattern := filepath.Join(filepath.Dir(os.Args[0]), ".fetch.*"+selfDeleteSuffix)
 	beforeHelpers, err := filepath.Glob(helperPattern)
 	if err != nil {
@@ -273,6 +281,21 @@ func TestReplacementRecoveryChildInheritsParentHandle(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if _, err := os.Stat(target); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("recovery child did not install the staged executable")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// The child now tries to remove the old executable. Release it only after
+	// the first attempts failed.
+	time.Sleep(500 * time.Millisecond)
+	if err := inUse.Close(); err != nil {
+		t.Fatal(err)
+	}
 	for {
 		info, targetErr := os.Stat(target)
 		_, journalErr := os.Lstat(journalPath)
@@ -306,6 +329,44 @@ func TestReplacementRecoveryChildInheritsParentHandle(t *testing.T) {
 			t.Fatal("self-delete recovery helper was not removed")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestReconcileReplacementJournalRemovesLeftoverHelpers(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		ownerPID   uint32
+		wantHelper bool
+	}{
+		{name: "owner exited", ownerPID: ^uint32(0)},
+		{name: "owner running", ownerPID: uint32(os.Getpid()), wantHelper: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(dir, "fetch.exe")
+			helper := filepath.Join(dir, ".fetch.abcdefghijklmnop"+selfDeleteSuffix)
+			unrelated := filepath.Join(dir, ".fetch.other"+selfDeleteSuffix)
+			for _, path := range []string{target, helper, unrelated} {
+				if err := os.WriteFile(path, []byte("executable"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			journalPath := target + replacementJournalSuffix
+			if err := writeReplacementJournal(journalPath, replacementJournal{
+				Staged: ".fetch.abcdefghijklmnop" + tempSuffix, Relocated: ".fetch.ponmlkjihgfedcba" + relocatedSuffix, OwnerPID: tt.ownerPID,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := reconcileReplacementJournal(journalPath, target); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(helper); (err == nil) != tt.wantHelper {
+				t.Fatalf("leftover helper stat error = %v, want present = %t", err, tt.wantHelper)
+			}
+			if _, err := os.Lstat(unrelated); err != nil {
+				t.Fatalf("unrelated file was removed: %v", err)
+			}
+		})
 	}
 }
 
