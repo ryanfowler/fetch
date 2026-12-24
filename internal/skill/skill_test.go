@@ -123,6 +123,83 @@ func TestModifiedInstallationRequiresForce(t *testing.T) {
 	}
 }
 
+// otherVersionBundle returns a bundle of another fetch version, with changed,
+// added, and removed files.
+func otherVersionBundle(t *testing.T) Bundle {
+	t.Helper()
+	bundle, err := NewBundle("vother", []File{
+		{Path: "SKILL.md", Data: []byte("# fetch, other version\n")},
+		{Path: "references/http.md", Data: []byte("http\n")},
+		{Path: "guides/new.md", Data: []byte("new\n")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bundle
+}
+
+func TestInstallationFromAnotherVersionNeedsNoForce(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, ".agents", "skills", "fetch")
+	install := Options{InstallAgent: "agents", Scope: "project", ProjectDir: root}
+	runAction(t, install, testBundle(t))
+
+	other := otherVersionBundle(t)
+	runAction(t, install, other)
+	if state, err := stateOf(path, other); err != nil || state != stateCurrent {
+		t.Fatalf("state after the update = %v, %v; want current", state, err)
+	}
+	if _, err := os.Lstat(filepath.Join(path, "evals")); !os.IsNotExist(err) {
+		t.Fatalf("a directory of the old version remains, stat error = %v", err)
+	}
+
+	runAction(t, Options{UninstallAgent: "agents", Scope: "project", ProjectDir: root}, testBundle(t))
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("skill directory still exists, stat error = %v", err)
+	}
+}
+
+func TestModifiedInstallationFromAnotherVersionRequiresForce(t *testing.T) {
+	for name, modify := range map[string]func(path string) error{
+		"edited file":  func(path string) error { return os.WriteFile(filepath.Join(path, "SKILL.md"), []byte("mine\n"), 0o600) },
+		"added file":   func(path string) error { return os.WriteFile(filepath.Join(path, "mine.md"), []byte("mine\n"), 0o600) },
+		"removed file": func(path string) error { return os.Remove(filepath.Join(path, "references", "http.md")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, ".agents", "skills", "fetch")
+			runAction(t, Options{InstallAgent: "agents", Scope: "project", ProjectDir: root}, testBundle(t))
+			if err := modify(path); err != nil {
+				t.Fatal(err)
+			}
+			for _, options := range []Options{{InstallAgent: "agents"}, {UninstallAgent: "agents"}} {
+				options.Scope, options.ProjectDir = "project", root
+				options.Stdout, options.Stderr = &bytes.Buffer{}, &bytes.Buffer{}
+				if _, err := Execute(context.Background(), options, otherVersionBundle(t)); err == nil || !strings.Contains(err.Error(), "use --force") {
+					t.Fatalf("error = %v, want one that requires --force", err)
+				}
+			}
+		})
+	}
+}
+
+func TestFileModeIsNotAModification(t *testing.T) {
+	// A Git checkout of a project installation does not keep mode 0600.
+	bundle := testBundle(t)
+	root := t.TempDir()
+	path := filepath.Join(root, ".agents", "skills", "fetch")
+	runAction(t, Options{InstallAgent: "agents", Scope: "project", ProjectDir: root}, bundle)
+	for _, name := range []string{"SKILL.md", metadataName} {
+		if err := os.Chmod(filepath.Join(path, name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if state, err := stateOf(path, bundle); err != nil || state != stateCurrent {
+		t.Fatalf("state = %v, %v; want current", state, err)
+	}
+	runAction(t, Options{UninstallAgent: "agents", Scope: "project", ProjectDir: root}, bundle)
+}
+
 func TestForgedEmptyManifestIsNotManaged(t *testing.T) {
 	bundle := testBundle(t)
 	root := t.TempDir()

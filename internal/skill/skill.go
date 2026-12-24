@@ -13,7 +13,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -258,8 +257,13 @@ type installationState uint8
 
 const (
 	stateMissing installationState = iota
+	// stateCurrent is an unmodified installation of this bundle.
 	stateCurrent
+	// stateOutdated is an unmodified installation of another bundle, such as
+	// the one of an older fetch version.
 	stateOutdated
+	// stateModified is a directory whose content differs from its own
+	// manifest, or that has no valid manifest.
 	stateModified
 )
 
@@ -467,11 +471,11 @@ func stateOf(path string, b Bundle) (installationState, error) {
 	}
 	metadataPath := filepath.Join(path, metadataName)
 	metadataInfo, err := os.Lstat(metadataPath)
-	if err != nil || !metadataInfo.Mode().IsRegular() || !privateFileMode(metadataInfo) {
+	if err != nil || !metadataInfo.Mode().IsRegular() {
 		return stateModified, nil
 	}
 	metadata, metadataOK := readMetadata(metadataPath)
-	if !metadataOK || !validMetadata(metadata, b) {
+	if !metadataOK || !validMetadata(metadata) {
 		return stateModified, nil
 	}
 	actual, err := installedFiles(path)
@@ -487,7 +491,7 @@ func stateOf(path string, b Bundle) (installationState, error) {
 	for relative, record := range metadata.Files {
 		filePath := filepath.Join(path, filepath.FromSlash(relative))
 		fileInfo, err := os.Lstat(filePath)
-		if err != nil || !fileInfo.Mode().IsRegular() || !privateFileMode(fileInfo) {
+		if err != nil || !fileInfo.Mode().IsRegular() || fileInfo.Size() != int64(record.Size) {
 			return stateModified, nil
 		}
 		data, err := os.ReadFile(filePath)
@@ -498,11 +502,9 @@ func stateOf(path string, b Bundle) (installationState, error) {
 			return stateModified, nil
 		}
 	}
-	// The embedded manifest is the trust anchor. A changed file, changed
-	// metadata, or an installation from another bundle requires --force.
 	expected := b.manifest()
 	if metadata.SkillVersion != expected.SkillVersion || metadata.FetchVersion != expected.FetchVersion || !sameManifest(metadata.Files, expected.Files) {
-		return stateModified, nil
+		return stateOutdated, nil
 	}
 	return stateCurrent, nil
 }
@@ -519,17 +521,11 @@ func readMetadata(path string) (installationMetadata, bool) {
 	return metadata, true
 }
 
-func validMetadata(metadata installationMetadata, bundle Bundle) bool {
-	if len(metadata.Files) == 0 || (len(bundle.Files) > 0 && len(metadata.Files) != len(bundle.Files)) {
+// validMetadata reports whether metadata is a well-formed manifest. Another
+// fetch version can have a different set of files.
+func validMetadata(metadata installationMetadata) bool {
+	if len(metadata.Files) == 0 {
 		return false
-	}
-	if len(bundle.Files) > 0 {
-		expected := bundle.manifest().Files
-		for path := range expected {
-			if _, ok := metadata.Files[path]; !ok {
-				return false
-			}
-		}
 	}
 	for path, record := range metadata.Files {
 		if _, err := cleanRelativePath(path); err != nil || record.Size < 0 || len(record.SHA256) != sha256.Size*2 {
@@ -627,16 +623,6 @@ func sameManifest(a, b map[string]fileRecord) bool {
 		}
 	}
 	return true
-}
-
-func privateFileMode(info os.FileInfo) bool {
-	if runtime.GOOS == "windows" {
-		// Windows does not expose Unix owner permission bits. Ensure files are
-		// non-executable; ACL privacy is provided by the parent directory and
-		// the platform security model.
-		return info.Mode().Perm()&0111 == 0
-	}
-	return info.Mode().Perm() == 0600
 }
 
 func hashBytes(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
