@@ -191,6 +191,10 @@ environment. `NO_PROXY` entries may be `*`, exact hosts, domain suffixes,
 IP literals, CIDR ranges, or entries with a port. Invalid entries are ignored.
 Host names can contain underscores, such as `my_service`.
 
+A proxy address without a scheme, such as `proxy.example.com:8080`, is an HTTP
+proxy. This applies to the environment variables, `--proxy`, and the
+configuration file.
+
 ```sh
 export HTTP_PROXY="http://proxy.example.com:8080"
 export HTTPS_PROXY="http://proxy.example.com:8080"

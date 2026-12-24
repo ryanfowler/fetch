@@ -34,6 +34,24 @@ func TestSelectProxyPrecedenceAndSchemes(t *testing.T) {
 			want:   "socks5://all.example:1080",
 		},
 		{
+			name:   "address without a scheme",
+			target: "http://service.example/",
+			setup:  map[string]string{"HTTP_PROXY": "proxy.example:8080", "http_proxy": "http://lower.example:8080"},
+			want:   "http://proxy.example:8080",
+		},
+		{
+			name:   "IP address with credentials and without a scheme",
+			target: "https://service.example/",
+			setup:  map[string]string{"ALL_PROXY": "user:pass@192.0.2.1:3128"},
+			want:   "http://user:pass@192.0.2.1:3128",
+		},
+		{
+			name:   "malformed address without a scheme falls through",
+			target: "http://service.example/",
+			setup:  map[string]string{"HTTP_PROXY": "proxy.example:port", "http_proxy": "http://lower.example:8080"},
+			want:   "http://lower.example:8080",
+		},
+		{
 			name:   "malformed higher precedence falls through",
 			target: "http://service.example/",
 			setup:  map[string]string{"HTTP_PROXY": "://bad", "http_proxy": "http://lower.example:8080"},

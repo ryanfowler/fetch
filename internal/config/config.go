@@ -916,7 +916,7 @@ func (c *Config) ParsePager(value string) error {
 }
 
 func (c *Config) ParseProxy(value string) error {
-	proxy, err := url.Parse(value)
+	proxy, err := core.ParseProxyURL(value)
 	if err != nil {
 		return core.NewValueError("proxy", value, core.RedactedErrorText(err), c.isFile)
 	}

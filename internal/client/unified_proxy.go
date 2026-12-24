@@ -129,7 +129,7 @@ func useUnifiedProxyTransport(explicit *url.URL) bool {
 		if value == "" {
 			continue
 		}
-		u, err := url.Parse(value)
+		u, err := core.ParseProxyURL(value)
 		if err == nil {
 			scheme := strings.ToLower(u.Scheme)
 			if scheme == "https" || scheme == "socks5" || scheme == "socks5h" {
