@@ -623,7 +623,7 @@ transport-security, and DNS timing fields. It returns success.
 
 ### `--proxy PROXY`
 
-Route request through a proxy.
+Route request through a proxy. An address without a scheme is an HTTP proxy.
 
 ```sh
 fetch --proxy http://localhost:8080 example.com

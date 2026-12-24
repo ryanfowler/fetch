@@ -205,7 +205,7 @@ func (err *ValueError) Error() string {
 
 func (err *ValueError) displayValue() string {
 	if strings.EqualFold(err.option, "proxy") {
-		return redactedURLString(err.value)
+		return redactedProxyAddress(err.value)
 	}
 	return err.value
 }

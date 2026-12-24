@@ -110,7 +110,7 @@ func firstValidProxy(names []string) (*url.URL, string) {
 		if value == "" {
 			continue
 		}
-		proxy, err := url.Parse(value)
+		proxy, err := core.ParseProxyURL(value)
 		if err != nil {
 			continue
 		}

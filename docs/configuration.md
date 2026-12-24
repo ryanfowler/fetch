@@ -313,7 +313,8 @@ dns-server = https://dns.google/dns-query
 **Type**: URL
 **Default**: None
 
-Route requests through the specified proxy server.
+Route requests through the specified proxy server. An address without a scheme
+is an HTTP proxy.
 
 ```ini
 # HTTP proxy
