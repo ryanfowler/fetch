@@ -7,9 +7,9 @@ import (
 )
 
 func TestSessionJarReloadKeepsUnescapedPaths(t *testing.T) {
-	t.Setenv("FETCH_INTERNAL_SESSIONS_DIR", t.TempDir())
 	for _, path := range []string{"/100%", "/a b", "/a?b", "/a#b", "/a%2Fb"} {
 		t.Run(path, func(t *testing.T) {
+			t.Setenv("FETCH_INTERNAL_SESSIONS_DIR", t.TempDir())
 			// Path holds the decoded path that cookiejar compares.
 			u := &url.URL{Scheme: "http", Host: "example.com", Path: path + "/page"}
 			other := &url.URL{Scheme: "http", Host: "example.com", Path: "/other"}
