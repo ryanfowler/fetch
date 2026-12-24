@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ryanfowler/fetch/internal/core"
 
@@ -173,10 +174,7 @@ func noProxyMatchesURL(target *url.URL, value string) (bool, string) {
 	if host == "" {
 		return false, ""
 	}
-	normalizedHost, hostIP, ok := normalizeHost(host)
-	if !ok {
-		return false, ""
-	}
+	normalizedHost, hostIP, validHost := normalizeHost(host)
 	port, hasPort := URLPort(target)
 	for _, raw := range strings.Split(value, ",") {
 		entryText := strings.TrimSpace(raw)
@@ -187,7 +185,7 @@ func noProxyMatchesURL(target *url.URL, value string) (bool, string) {
 			return true, entryText
 		}
 		entry, ok := parseNoProxyEntry(entryText)
-		if !ok || (entry.port != 0 && (!hasPort || entry.port != port)) {
+		if !validHost || !ok || (entry.port != 0 && (!hasPort || entry.port != port)) {
 			continue
 		}
 		if noProxyHostMatches(normalizedHost, hostIP, entry.host) {
@@ -267,11 +265,25 @@ func normalizeHost(host string) (string, net.IP, bool) {
 	if ip := net.ParseIP(strings.TrimSuffix(host, ".")); ip != nil {
 		return strings.ToLower(strings.TrimSuffix(host, ".")), ip, true
 	}
-	ascii, err := idna.Lookup.ToASCII(strings.TrimSuffix(host, "."))
-	if err != nil || ascii == "" {
-		return "", nil, false
+	ascii, ok := asciiHost(host)
+	return ascii, nil, ok
+}
+
+// asciiHost returns the lowercase ASCII form of a host name, without a
+// trailing dot. IDNA rejects ASCII names that work in DNS and container
+// networks, such as my_service, so it applies only to international names.
+func asciiHost(host string) (string, bool) {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if strings.ContainsFunc(host, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		ascii, err := idna.Lookup.ToASCII(host)
+		return ascii, err == nil && ascii != ""
 	}
-	return strings.ToLower(ascii), nil, true
+	for label := range strings.SplitSeq(host, ".") {
+		if label == "" || len(label) > 63 || strings.Trim(label, "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
+			return "", false
+		}
+	}
+	return host, true
 }
 
 func noProxyHostMatches(host string, hostIP net.IP, entryHost string) bool {
@@ -289,10 +301,9 @@ func noProxyHostMatches(host string, hostIP net.IP, entryHost string) bool {
 	if strings.Contains(entryHost, "/") {
 		return false
 	}
-	normalized, entryIP, ok := normalizeHost(entryHost)
+	normalized, entryIP, ok := normalizeHost(strings.TrimPrefix(entryHost, "."))
 	if !ok || entryIP != nil {
 		return false
 	}
-	normalized = strings.TrimPrefix(normalized, ".")
 	return host == normalized || strings.HasSuffix(host, "."+normalized)
 }

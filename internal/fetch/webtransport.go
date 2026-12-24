@@ -94,7 +94,7 @@ func handleWebTransport(ctx context.Context, r *Request, c *client.Client, req *
 		p := r.PrinterHandle.Stderr()
 		printRequestMetadataWithURL(p, req, core.HTTP3, r.Verbosity, r.DryRun)
 		if r.Verbosity >= core.VDebug {
-			printProxyMetadata(p, r.Proxy, req.URL)
+			printProxyMetadata(p, c, req.URL)
 			printResolverMetadata(p, c)
 		}
 		p.WriteString("webtransport mode: ")

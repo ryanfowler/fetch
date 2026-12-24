@@ -121,6 +121,12 @@ func TestNoProxyMatching(t *testing.T) {
 		{"ipv6 cidr", "http://[fd00::42]/", "fd00::/8", true},
 		{"ipv6 port", "http://[fd00::42]:8080/", "[fd00::42]:8080", true},
 		{"idna", "https://xn--bcher-kva.example/", "bücher.example", true},
+		{"underscore", "http://my_service:8080/", "my_service", true},
+		{"underscore suffix", "http://my_service.internal/", ".INTERNAL", true},
+		{"underscore wildcard", "http://my_service/", "*", true},
+		{"underscore mismatch", "http://my_service/", "my-service", false},
+		{"reserved hyphens", "https://r3---sn-abc.service.example/", "service.example", true},
+		{"wildcard for invalid idna", "http://\u2260.example\u3000x/", "*", true},
 		{"malformed ignored", "https://service.example/", "not a valid entry,service.example", true},
 	}
 

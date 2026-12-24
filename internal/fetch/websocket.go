@@ -105,7 +105,7 @@ func handleWebSocket(ctx context.Context, r *Request, c *client.Client, req *htt
 		}
 		printRequestMetadataWithURL(errPrinter, metadataReq, r.HTTP, r.Verbosity, r.DryRun)
 		if r.Verbosity >= core.VDebug {
-			printProxyMetadata(errPrinter, r.Proxy, req.URL)
+			printProxyMetadata(errPrinter, c, req.URL)
 			printResolverMetadata(errPrinter, c)
 		}
 		errPrinter.Flush()

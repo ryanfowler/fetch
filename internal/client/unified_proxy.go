@@ -27,6 +27,7 @@ type unifiedProxyTransport struct {
 	tls         *tls.Config
 	timeout     time.Duration
 	httpVersion core.HTTPVersion
+	ech         core.ECHMode
 }
 
 func newUnifiedProxyTransport(cfg ClientConfig, base func(context.Context, string, string) (net.Conn, error), res *resolver.Resolver, tlsConfig *tls.Config) *unifiedProxyTransport {
@@ -38,6 +39,7 @@ func newUnifiedProxyTransport(cfg ClientConfig, base func(context.Context, strin
 		tls:         tlsConfig,
 		timeout:     cfg.ConnectTimeout,
 		httpVersion: cfg.HTTP,
+		ech:         cfg.ECH,
 	}
 }
 
@@ -74,6 +76,9 @@ func (t *unifiedProxyTransport) route(key string, proxy *url.URL) *http.Transpor
 	switch {
 	case proxy == nil:
 		dial = wrapDialWithConnectTimeout(firstHop, t.timeout)
+		if t.ech != core.ECHUnknown && t.ech != core.ECHOff {
+			rt.DialTLSContext = newECHHTTPDialTLS(firstHop, t.res, t.tls, t.ech, t.timeout, t.httpVersion)
+		}
 	case strings.EqualFold(proxy.Scheme, "http"):
 		rt.Proxy = http.ProxyURL(proxy)
 		dial = wrapDialWithConnectTimeout(firstHop, t.timeout)

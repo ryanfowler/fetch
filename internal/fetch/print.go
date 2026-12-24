@@ -33,8 +33,8 @@ func printResolverMetadata(p *core.Printer, c *client.Client) {
 	p.WriteString("\n")
 }
 
-func printProxyMetadata(p *core.Printer, explicit *url.URL, target *url.URL) {
-	decision, err := client.SelectProxy(explicit, target)
+func printProxyMetadata(p *core.Printer, c *client.Client, target *url.URL) {
+	decision, err := c.SelectProxy(target)
 	if err != nil {
 		return
 	}
