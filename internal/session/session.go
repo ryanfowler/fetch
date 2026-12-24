@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -669,6 +670,7 @@ func (j *sessionJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 		if c == nil {
 			continue
 		}
+		c = clampCookieMaxAge(c)
 		sc, remove, ok := sessionCookieFromSetCookie(u, c, now)
 		if !ok {
 			continue
@@ -936,6 +938,19 @@ func isDeletionCookie(c *http.Cookie, now time.Time) bool {
 		return c.MaxAge < 0
 	}
 	return !c.Expires.IsZero() && !c.Expires.After(now)
+}
+
+// clampCookieMaxAge limits Max-Age to the range of time.Duration. A larger
+// value would overflow to an expiry in the past, here and in cookiejar. It
+// returns a copy when it changes the cookie.
+func clampCookieMaxAge(c *http.Cookie) *http.Cookie {
+	maxSeconds := int64(math.MaxInt64 / time.Second)
+	if int64(c.MaxAge) <= maxSeconds {
+		return c
+	}
+	clamped := *c
+	clamped.MaxAge = int(maxSeconds)
+	return &clamped
 }
 
 func cookieExpires(c *http.Cookie, now time.Time) time.Time {
