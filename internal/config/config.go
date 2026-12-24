@@ -223,11 +223,13 @@ func (c *Config) Merge(c2 *Config) []string {
 			add("connect-timeout")
 		}
 	}
-	// compress and no-encode control the same behavior. A compression mode of a
-	// higher-precedence scope wins over no-encode of a lower scope. Capture this
-	// before the merge, because both options of c2 apply together.
+	// compress and no-encode control the same behavior. A compression mode or
+	// no-encode = true of a higher-precedence scope wins over both options of a
+	// lower scope. Capture this before the merge, because both options of c2
+	// apply together.
 	hasCompress := c.Compress != core.CompressionUnknown
-	if !hasCompress {
+	hasNoEncode := c.NoEncode != nil && *c.NoEncode
+	if !hasCompress && !hasNoEncode {
 		c.Compress = c2.Compress
 		if c2.Compress != core.CompressionUnknown {
 			add("compress")

@@ -26,7 +26,6 @@ func TestMergeCompressionPrecedence(t *testing.T) {
 		{
 			name:         "higher no-encode overrides lower compress",
 			scopes:       []*Config{{NoEncode: new(true)}, {Compress: core.CompressionGzip}},
-			wantCompress: core.CompressionGzip,
 			wantNoEncode: true,
 		},
 		{
@@ -34,6 +33,16 @@ func TestMergeCompressionPrecedence(t *testing.T) {
 			scopes:       []*Config{{}, {Compress: core.CompressionGzip, NoEncode: new(true)}},
 			wantCompress: core.CompressionGzip,
 			wantNoEncode: true,
+		},
+		{
+			name:         "higher no-encode = false overrides lower no-encode",
+			scopes:       []*Config{{NoEncode: new(false)}, {NoEncode: new(true), Compress: core.CompressionGzip}},
+			wantCompress: core.CompressionGzip,
+		},
+		{
+			name:         "higher compress ignores lower no-encode = false",
+			scopes:       []*Config{{Compress: core.CompressionOff}, {NoEncode: new(false)}},
+			wantCompress: core.CompressionOff,
 		},
 		{
 			name:         "no-encode applies without compress",
@@ -55,9 +64,14 @@ func TestMergeCompressionPrecedence(t *testing.T) {
 	}
 }
 
-func TestMergeDoesNotReportOverriddenNoEncode(t *testing.T) {
-	cli := &Config{Compress: core.CompressionGzip}
-	if got := cli.Merge(&Config{NoEncode: new(true)}); len(got) != 0 {
-		t.Fatalf("merged options = %v, want none", got)
+func TestMergeDoesNotReportOverriddenCompression(t *testing.T) {
+	tests := []struct{ higher, lower *Config }{
+		{&Config{Compress: core.CompressionGzip}, &Config{NoEncode: new(true)}},
+		{&Config{NoEncode: new(true)}, &Config{Compress: core.CompressionGzip}},
+	}
+	for _, tt := range tests {
+		if got := tt.higher.Merge(tt.lower); len(got) != 0 {
+			t.Errorf("merged options = %v, want none", got)
+		}
 	}
 }
