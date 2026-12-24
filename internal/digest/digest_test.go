@@ -46,6 +46,11 @@ func TestParseChallenge(t *testing.T) {
 			},
 		},
 		{
+			name:  "empty realm",
+			input: `Digest realm="", nonce="abc123"`,
+			want:  &Challenge{Nonce: "abc123"},
+		},
+		{
 			name:    "missing realm",
 			input:   `Digest nonce="abc123"`,
 			wantErr: true,

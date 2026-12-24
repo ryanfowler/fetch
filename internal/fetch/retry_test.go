@@ -1078,6 +1078,26 @@ func TestFindDigestChallenge(t *testing.T) {
 			want:   `Digest realm="y", nonce="abc123"`,
 		},
 		{
+			name:   "combined digest before a scheme without parameters",
+			header: http.Header{"Www-Authenticate": []string{`Digest realm="y", nonce="abc123", Negotiate, Basic realm="x"`}},
+			want:   `Digest realm="y", nonce="abc123"`,
+		},
+		{
+			name:   "combined digest before a last scheme without parameters",
+			header: http.Header{"Www-Authenticate": []string{`Digest realm="y", nonce="abc123",NTLM`}},
+			want:   `Digest realm="y", nonce="abc123"`,
+		},
+		{
+			name:   "parameter with the name of a scheme",
+			header: http.Header{"Www-Authenticate": []string{`Digest realm="y", basic = 1, ntlm=2, nonce="abc123"`}},
+			want:   `Digest realm="y", basic = 1, ntlm=2, nonce="abc123"`,
+		},
+		{
+			name:   "parameter value with the name of a scheme",
+			header: http.Header{"Www-Authenticate": []string{`Digest realm="y", nonce="abc123", a= basic, b = ntlm, c =  digest`}},
+			want:   `Digest realm="y", nonce="abc123", a= basic, b = ntlm, c =  digest`,
+		},
+		{
 			name:   "combined multiple trailing",
 			header: http.Header{"Www-Authenticate": []string{`Basic realm="x", Digest realm="y", nonce="abc123", Bearer token="z"`}},
 			want:   `Digest realm="y", nonce="abc123"`,

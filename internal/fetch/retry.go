@@ -604,6 +604,10 @@ func extractDigestFrom(v string, start int) string {
 			continue
 		}
 		if !inQuotes && (c == ',' || c == ' ') {
+			if c == ' ' && strings.HasSuffix(strings.TrimRight(v[start:j], " \t"), "=") {
+				// The next word is the value of a parameter.
+				continue
+			}
 			rest := strings.TrimSpace(v[j+1:])
 			if isKnownScheme(rest) {
 				end = j
@@ -615,18 +619,23 @@ func extractDigestFrom(v string, start int) string {
 }
 
 // isKnownScheme reports whether s starts with a known HTTP authentication
-// scheme name followed by a space.
+// scheme name. The name can also be the complete challenge, as in
+// "Negotiate". A name followed by "=" is a parameter.
 func isKnownScheme(s string) bool {
-	upper := strings.ToUpper(s)
-	for _, scheme := range []string{
-		"BASIC ", "BEARER ", "DIGEST ", "NEGOTIATE ", "NTLM ", "HOBA ",
-		"MUTUAL ", "SCRAM-SHA-1 ", "SCRAM-SHA-256 ", "AWS4-HMAC-SHA256 ",
-	} {
-		if strings.HasPrefix(upper, scheme) {
-			return true
+	name := s
+	if end := strings.IndexAny(s, " \t,"); end >= 0 {
+		name = s[:end]
+		if strings.HasPrefix(strings.TrimLeft(s[end:], " \t"), "=") {
+			return false
 		}
 	}
-	return false
+	switch strings.ToUpper(name) {
+	case "BASIC", "BEARER", "DIGEST", "NEGOTIATE", "NTLM", "HOBA",
+		"MUTUAL", "SCRAM-SHA-1", "SCRAM-SHA-256", "AWS4-HMAC-SHA256":
+		return true
+	default:
+		return false
+	}
 }
 
 const (
