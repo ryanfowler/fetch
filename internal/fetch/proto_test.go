@@ -18,16 +18,15 @@ import (
 	fetchgrpc "github.com/ryanfowler/fetch/internal/grpc"
 	"github.com/ryanfowler/fetch/internal/proto"
 
-	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
 )
 
 func TestStreamGRPCRequest(t *testing.T) {
-	desc := testMessageDescriptor(t)
+	mt := testMessageType(t)
 
 	t.Run("single message", func(t *testing.T) {
 		input := `{"name":"hello"}`
-		rc := streamGRPCRequest(io.NopCloser(strings.NewReader(input)), desc)
+		rc := streamGRPCRequest(io.NopCloser(strings.NewReader(input)), mt)
 		defer rc.Close()
 
 		frames := readAllFrames(t, rc)
@@ -38,7 +37,7 @@ func TestStreamGRPCRequest(t *testing.T) {
 
 	t.Run("multiple messages", func(t *testing.T) {
 		input := `{"name":"one"}{"name":"two"}{"name":"three"}`
-		rc := streamGRPCRequest(io.NopCloser(strings.NewReader(input)), desc)
+		rc := streamGRPCRequest(io.NopCloser(strings.NewReader(input)), mt)
 		defer rc.Close()
 
 		frames := readAllFrames(t, rc)
@@ -49,7 +48,7 @@ func TestStreamGRPCRequest(t *testing.T) {
 
 	t.Run("ndjson style", func(t *testing.T) {
 		input := "{\"name\":\"one\"}\n{\"name\":\"two\"}\n{\"name\":\"three\"}\n"
-		rc := streamGRPCRequest(io.NopCloser(strings.NewReader(input)), desc)
+		rc := streamGRPCRequest(io.NopCloser(strings.NewReader(input)), mt)
 		defer rc.Close()
 
 		frames := readAllFrames(t, rc)
@@ -59,7 +58,7 @@ func TestStreamGRPCRequest(t *testing.T) {
 	})
 
 	t.Run("empty input", func(t *testing.T) {
-		rc := streamGRPCRequest(io.NopCloser(strings.NewReader("")), desc)
+		rc := streamGRPCRequest(io.NopCloser(strings.NewReader("")), mt)
 		defer rc.Close()
 
 		data, err := io.ReadAll(rc)
@@ -72,7 +71,7 @@ func TestStreamGRPCRequest(t *testing.T) {
 	})
 
 	t.Run("invalid json", func(t *testing.T) {
-		rc := streamGRPCRequest(io.NopCloser(strings.NewReader("{invalid")), desc)
+		rc := streamGRPCRequest(io.NopCloser(strings.NewReader("{invalid")), mt)
 		defer rc.Close()
 
 		_, err := io.ReadAll(rc)
@@ -86,7 +85,7 @@ func TestStreamGRPCRequest(t *testing.T) {
 
 	t.Run("whitespace between objects", func(t *testing.T) {
 		input := "  {\"name\":\"one\"}  \n\n  {\"name\":\"two\"}  "
-		rc := streamGRPCRequest(io.NopCloser(strings.NewReader(input)), desc)
+		rc := streamGRPCRequest(io.NopCloser(strings.NewReader(input)), mt)
 		defer rc.Close()
 
 		frames := readAllFrames(t, rc)
@@ -97,10 +96,10 @@ func TestStreamGRPCRequest(t *testing.T) {
 }
 
 func TestConvertJSONToProtobufClosesBody(t *testing.T) {
-	desc := testMessageDescriptor(t)
+	mt := testMessageType(t)
 	body := &trackingReadCloser{Reader: strings.NewReader(`{"name":"hello"}`)}
 
-	if _, err := convertJSONToProtobuf(context.Background(), body, desc); err != nil {
+	if _, err := convertJSONToProtobuf(context.Background(), body, mt); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !body.closed {
@@ -413,9 +412,9 @@ func (r *patternReader) Close() error {
 }
 
 func TestStreamGRPCRequestClosesBody(t *testing.T) {
-	desc := testMessageDescriptor(t)
+	mt := testMessageType(t)
 	body := &trackingReadCloser{Reader: strings.NewReader(`{"name":"hello"}`)}
-	rc := streamGRPCRequest(body, desc)
+	rc := streamGRPCRequest(body, mt)
 	defer rc.Close()
 
 	_ = readAllFrames(t, rc)
@@ -425,7 +424,7 @@ func TestStreamGRPCRequestClosesBody(t *testing.T) {
 }
 
 func TestSetStreamingGRPCBodyWrapsGetBody(t *testing.T) {
-	desc := testMessageDescriptor(t)
+	mt := testMessageType(t)
 	req := &http.Request{
 		Body: io.NopCloser(strings.NewReader(`{"name":"first"}`)),
 		GetBody: func() (io.ReadCloser, error) {
@@ -434,7 +433,7 @@ func TestSetStreamingGRPCBodyWrapsGetBody(t *testing.T) {
 		ContentLength: int64(len(`{"name":"first"}`)),
 	}
 
-	setStreamingGRPCBody(req, desc)
+	setStreamingGRPCBody(req, mt)
 	if req.ContentLength != -1 {
 		t.Fatalf("expected unknown content length, got %d", req.ContentLength)
 	}
@@ -456,13 +455,13 @@ func TestSetStreamingGRPCBodyWrapsGetBody(t *testing.T) {
 }
 
 func TestSetStreamingGRPCBodyClearsMissingGetBody(t *testing.T) {
-	desc := testMessageDescriptor(t)
+	mt := testMessageType(t)
 	req := &http.Request{
 		Body:          io.NopCloser(strings.NewReader(`{"name":"first"}`)),
 		ContentLength: int64(len(`{"name":"first"}`)),
 	}
 
-	setStreamingGRPCBody(req, desc)
+	setStreamingGRPCBody(req, mt)
 	if req.GetBody != nil {
 		t.Fatal("expected GetBody to remain nil")
 	}
@@ -485,8 +484,8 @@ func (r *trackingReadCloser) Close() error {
 	return nil
 }
 
-// testMessageDescriptor builds a simple protobuf message descriptor for testing.
-func testMessageDescriptor(t *testing.T) protoreflect.MessageDescriptor {
+// testMessageType builds a simple protobuf message type for testing.
+func testMessageType(t *testing.T) *proto.MessageType {
 	t.Helper()
 
 	strType := descriptorpb.FieldDescriptorProto_TYPE_STRING
@@ -526,7 +525,7 @@ func testMessageDescriptor(t *testing.T) protoreflect.MessageDescriptor {
 	if err != nil {
 		t.Fatalf("failed to find message: %v", err)
 	}
-	return md
+	return schema.MessageType(md)
 }
 
 // readAllFrames reads all gRPC frames from a reader.

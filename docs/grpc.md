@@ -240,6 +240,13 @@ Responses are formatted as JSON with field names:
 }
 ```
 
+A `google.protobuf.Any` value is shown with the fields of its type if the
+schema contains that type. This also applies to `Any` values in JSON requests.
+If a response contains an `Any` value of an unknown type, `fetch` shows that
+message with field numbers, as it does without a schema. Reflection returns only
+the files that the service imports. For other `Any` types, use `--proto-file` or
+`--proto-desc`.
+
 ### Without Schema
 
 Generic protobuf parsing shows field numbers:

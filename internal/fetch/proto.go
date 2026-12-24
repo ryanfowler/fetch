@@ -17,8 +17,6 @@ import (
 	"github.com/ryanfowler/fetch/internal/core"
 	fetchgrpc "github.com/ryanfowler/fetch/internal/grpc"
 	"github.com/ryanfowler/fetch/internal/proto"
-
-	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // checkGRPCStatus checks gRPC status from trailers (or headers for
@@ -71,13 +69,13 @@ func parseGRPCPath(urlPath string) (serviceName, methodName string, err error) {
 }
 
 // setupGRPC configures request for gRPC protocol.
-// Returns request/response descriptors, whether the method is client- or
+// Returns request/response types, whether the method is client- or
 // server-streaming, and any error. The streaming information is kept separate
-// from the descriptors because a schema-less binary call can still be sent
+// from the types because a schema-less binary call can still be sent
 // when reflection is unavailable, but a bounded HAR capture cannot safely
 // assume that such a call is unary.
-func setupGRPC(r *Request, schema *proto.Schema) (protoreflect.MessageDescriptor, protoreflect.MessageDescriptor, bool, bool, error) {
-	var requestDesc, responseDesc protoreflect.MessageDescriptor
+func setupGRPC(r *Request, schema *proto.Schema) (*proto.MessageType, *proto.MessageType, bool, bool, error) {
+	var requestType, responseType *proto.MessageType
 	var isClientStreaming, isServerStreaming bool
 	if schema != nil && r.URL != nil {
 		serviceName, methodName, err := parseGRPCPath(r.URL.Path)
@@ -90,17 +88,17 @@ func setupGRPC(r *Request, schema *proto.Schema) (protoreflect.MessageDescriptor
 		if err != nil {
 			return nil, nil, false, false, err
 		}
-		requestDesc = method.Input()
-		responseDesc = method.Output()
+		requestType = schema.MessageType(method.Input())
+		responseType = schema.MessageType(method.Output())
 		isClientStreaming = method.IsStreamingClient()
 		isServerStreaming = method.IsStreamingServer()
 	}
 
-	return requestDesc, responseDesc, isClientStreaming, isServerStreaming, nil
+	return requestType, responseType, isClientStreaming, isServerStreaming, nil
 }
 
 // convertJSONToProtobuf converts JSON body to protobuf.
-func convertJSONToProtobuf(ctx context.Context, data io.ReadCloser, desc protoreflect.MessageDescriptor) ([]byte, error) {
+func convertJSONToProtobuf(ctx context.Context, data io.ReadCloser, mt *proto.MessageType) ([]byte, error) {
 	data, stop := body.ContextReader(ctx, data)
 	defer stop()
 	defer data.Close()
@@ -114,7 +112,7 @@ func convertJSONToProtobuf(ctx context.Context, data io.ReadCloser, desc protore
 	}
 
 	// Convert JSON to protobuf.
-	protoData, err := proto.JSONToProtobuf(jsonData, desc)
+	protoData, err := proto.JSONToProtobuf(jsonData, mt)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert JSON to protobuf: %w", err)
 	}
@@ -312,7 +310,7 @@ func wrapGRPCSpoolError(operation string, err error) error {
 // small forwarding buffer below returns decoder.UnreadBuffer to the shared input
 // before the next decoder is created; without it, adjacent messages can be
 // silently lost.
-func streamGRPCRequest(data io.ReadCloser, desc protoreflect.MessageDescriptor) io.ReadCloser {
+func streamGRPCRequest(data io.ReadCloser, mt *proto.MessageType) io.ReadCloser {
 	pr, pw := io.Pipe()
 	input := &closeOnceReadCloser{ReadCloser: data}
 	go func() {
@@ -335,7 +333,7 @@ func streamGRPCRequest(data io.ReadCloser, desc protoreflect.MessageDescriptor) 
 				pw.CloseWithError(core.LimitError{Subsystem: "gRPC request body", Limit: core.MaxCompositeMaterialization})
 				return
 			}
-			protoData, err := proto.JSONToProtobuf([]byte(raw), desc)
+			protoData, err := proto.JSONToProtobuf([]byte(raw), mt)
 			if err != nil {
 				pw.CloseWithError(fmt.Errorf("failed to convert JSON to protobuf: %w", err))
 				return
@@ -435,7 +433,7 @@ func (r *boundedJSONReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func setStreamingGRPCBody(req *http.Request, desc protoreflect.MessageDescriptor) {
+func setStreamingGRPCBody(req *http.Request, mt *proto.MessageType) {
 	first := req.Body
 	getBody := req.GetBody
 	var openMu sync.Mutex
@@ -445,7 +443,7 @@ func setStreamingGRPCBody(req *http.Request, desc protoreflect.MessageDescriptor
 		if !usedFirst {
 			usedFirst = true
 			openMu.Unlock()
-			return streamGRPCRequest(first, desc), nil
+			return streamGRPCRequest(first, mt), nil
 		}
 		openMu.Unlock()
 		if getBody == nil {
@@ -455,7 +453,7 @@ func setStreamingGRPCBody(req *http.Request, desc protoreflect.MessageDescriptor
 		if err != nil {
 			return nil, err
 		}
-		return streamGRPCRequest(raw, desc), nil
+		return streamGRPCRequest(raw, mt), nil
 	}
 	source := body.NewFactory(open, -1, req.Header.Get("Content-Type"), getBody != nil)
 	body.Attach(req, source)
