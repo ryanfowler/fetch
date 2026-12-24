@@ -281,6 +281,41 @@ func TestConvertKeepsBlockStructure(t *testing.T) {
 			want:  "```\nline1\nline2\n\nline4\n```\n",
 		},
 		{
+			name:  "one element for each line of preformatted text",
+			input: "<pre><code><div>a</div><div>  b<span>c</span></div><div><br></div><div>d</div></code></pre>",
+			want:  "```\na\n  bc\n\nd\n```\n",
+		},
+		{
+			name:  "blank line in an element in preformatted text",
+			input: "<pre><div>a</div><div>\n</div><div>b\n</div><div>c</div></pre>",
+			want:  "```\na\n\nb\nc\n```\n",
+		},
+		{
+			name:  "newlines between the elements of preformatted text",
+			input: "<pre><div>a</div>\n<div>b</div>\n\n<div>c</div></pre>",
+			want:  "```\na\nb\n\nc\n```\n",
+		},
+		{
+			name:  "text and a line break next to elements in preformatted text",
+			input: "<pre>a<div>b</div>c<div>d</div><br>e</pre>",
+			want:  "```\na\nb\nc\nd\n\ne\n```\n",
+		},
+		{
+			name:  "list and table in preformatted text",
+			input: "<pre><ol><li>a</li><li>b</li></ol><table><tr><td>1 </td><td>c</td></tr><tr><td>2 </td><td>d</td></tr></table></pre>",
+			want:  "```\na\nb\n1 c\n2 d\n```\n",
+		},
+		{
+			name:  "list that starts at zero",
+			input: `<ol start="0"><li>a</li><li>b</li></ol>`,
+			want:  "0. a\n1. b\n",
+		},
+		{
+			name:  "list start that Markdown does not permit",
+			input: `<ol start="-1"><li>a</li></ol><p>x</p><ol start="1000000000"><li>b</li></ol>`,
+			want:  "1. a\n\nx\n\n1. b\n",
+		},
+		{
 			name:  "line break in a heading",
 			input: "<h2>Foo<br>Bar <br> baz</h2>",
 			want:  "## Foo Bar baz\n",
