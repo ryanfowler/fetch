@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -221,6 +223,81 @@ func TestAltSvcIsSavedBeforeClose(t *testing.T) {
 			t.Fatalf("Close took %s, want a short bound", elapsed)
 		}
 	})
+}
+
+func TestAltSvcIsSavedFromReusedConnection(t *testing.T) {
+	var connections, requests atomic.Int32
+	_, port := startAutomaticH3TLSServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		// Only a later response on the same connection has the header.
+		if requests.Add(1) == 2 {
+			w.Header().Set("Alt-Svc", `h3=":8443"; ma=60`)
+		}
+		_, _ = io.WriteString(w, "ok")
+	})
+	// The delay shows that the update does not need a second DNS lookup.
+	c, transport := newAutomaticH3TestClient(t, ClientConfig{Insecure: true, ResolverEndpoint: automaticH3DNS{delay: 2 * altSvcCloseWait}.start(t)})
+	target := "https://origin.test:" + port + "/"
+	for range 2 {
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+			if !info.Reused {
+				connections.Add(1)
+			}
+		}})
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := c.HTTPClient().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
+	_ = c.Close()
+	if got := connections.Load(); got != 1 {
+		t.Fatalf("connections = %d, want 1", got)
+	}
+	got := transport.persistent.load(automaticH3CacheKey(mustURL(t, target), c.resolver), time.Now())
+	if len(got) != 1 || got[0].port != 8443 {
+		t.Fatalf("saved candidates = %+v, want port 8443", got)
+	}
+}
+
+func TestAltSvcUsesAddressesOfReplacedConnection(t *testing.T) {
+	_, port := startAutomaticH3TLSServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/close" {
+			w.Header().Set("Connection", "close")
+			return
+		}
+		w.Header().Set("Alt-Svc", `h3=":8443"; ma=60`)
+	})
+	c, transport := newAutomaticH3TestClient(t, ClientConfig{Insecure: true, ResolverEndpoint: automaticH3DNS{}.start(t)})
+	base := "https://origin.test:" + port
+	key := automaticH3CacheKey(mustURL(t, base), c.resolver)
+	get := func(path string) {
+		t.Helper()
+		resp, err := c.HTTPClient().Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
+	get("/close")
+	// Simulate an origin that had another address for the first connection.
+	transport.mu.Lock()
+	if transport.tcpTransports[key] == nil {
+		t.Error("the TCP transport was not kept")
+	}
+	transport.tcpOriginAddrs[key] = []net.IPAddr{{IP: net.ParseIP("192.0.2.1")}}
+	transport.mu.Unlock()
+	get("/")
+	transport.waitAltSvc()
+	got := transport.cache.get(key, time.Now())
+	if len(got) != 1 || len(got[0].addresses) != 1 || got[0].addresses[0].IP.String() != "127.0.0.1" {
+		t.Fatalf("Alt-Svc candidates = %+v, want address 127.0.0.1", got)
+	}
 }
 
 func TestAltSvcDoesNotSaveStaticOriginAddress(t *testing.T) {

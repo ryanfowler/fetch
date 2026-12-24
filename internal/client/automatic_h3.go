@@ -51,7 +51,7 @@ type automaticHTTP3Transport struct {
 	h3Transports          map[string]automaticH3RoundTripper
 	h3TransportCandidates map[string]automaticH3Candidate
 	h3Packets             map[string]net.PacketConn
-	tcpECHCandidates      map[string][]resolver.ServiceCandidate
+	tcpOriginAddrs        map[string][]net.IPAddr // resolved for the latest connection of each TCP transport
 	h3TransportStates     map[automaticH3RoundTripper]*automaticH3TransportState
 	transportLastUsed     map[string]time.Time
 	altSvcSlots           chan struct{}
@@ -92,7 +92,7 @@ func newAutomaticHTTP3Transport(fallback *http.Transport, res *resolver.Resolver
 		h3Transports:          make(map[string]automaticH3RoundTripper),
 		h3TransportCandidates: make(map[string]automaticH3Candidate),
 		h3Packets:             make(map[string]net.PacketConn),
-		tcpECHCandidates:      make(map[string][]resolver.ServiceCandidate),
+		tcpOriginAddrs:        make(map[string][]net.IPAddr),
 		h3TransportStates:     make(map[automaticH3RoundTripper]*automaticH3TransportState),
 		transportLastUsed:     make(map[string]time.Time),
 		altSvcSlots:           make(chan struct{}, 8),
@@ -163,7 +163,7 @@ func (t *automaticHTTP3Transport) Close() error {
 		tcp = append(tcp, transport)
 	}
 	t.tcpTransports = make(map[string]*http.Transport)
-	t.tcpECHCandidates = make(map[string][]resolver.ServiceCandidate)
+	t.tcpOriginAddrs = make(map[string][]net.IPAddr)
 	t.transportLastUsed = make(map[string]time.Time)
 	t.mu.Unlock()
 	if t.fallback != nil {
@@ -516,6 +516,7 @@ func (t *automaticHTTP3Transport) RoundTrip(req *http.Request) (*http.Response, 
 	if h3Transport != nil {
 		resp, err := roundTripHTTP3WithDone(h3Transport, req, func() { t.releaseH3Transport(h3Transport) })
 		if err == nil {
+			t.scheduleAltSvc(req.URL, nil, resp.Header.Get("Alt-Svc"))
 			return resp, nil
 		}
 		t.mu.Lock()
@@ -539,7 +540,15 @@ func (t *automaticHTTP3Transport) RoundTrip(req *http.Request) (*http.Response, 
 		return t.RoundTrip(retryReq)
 	}
 	if tcpTransport != nil && (t.ech == core.ECHUnknown || t.ech == core.ECHOff) {
-		return tcpTransport.RoundTrip(req)
+		resp, err := tcpTransport.RoundTrip(req)
+		if resp != nil {
+			// The request can replace the connection and its addresses.
+			t.mu.Lock()
+			tcpAddrs := t.tcpOriginAddrs[key]
+			t.mu.Unlock()
+			t.scheduleAltSvc(req.URL, tcpAddrs, resp.Header.Get("Alt-Svc"))
+		}
+		return resp, err
 	}
 	if tcpTransport != nil {
 		// ECH configurations are DNS-scoped and may change between
@@ -548,7 +557,7 @@ func (t *automaticHTTP3Transport) RoundTrip(req *http.Request) (*http.Response, 
 		t.mu.Lock()
 		if t.tcpTransports[key] == tcpTransport {
 			delete(t.tcpTransports, key)
-			delete(t.tcpECHCandidates, key)
+			delete(t.tcpOriginAddrs, key)
 			delete(t.transportLastUsed, key)
 		}
 		t.mu.Unlock()
@@ -1184,10 +1193,15 @@ func (t *automaticHTTP3Transport) roundTripTCP(req *http.Request, prepared prepa
 			if err != nil {
 				return nil, err
 			}
+			t.mu.Lock()
+			if t.tcpTransports[key] == rt {
+				t.tcpOriginAddrs[key] = got.ResolvedAddrs
+			}
+			t.mu.Unlock()
 			return got.Conn, nil
 		}
 		t.tcpTransports[key] = rt
-		t.tcpECHCandidates[key] = echCandidates
+		t.tcpOriginAddrs[key] = prepared.tcpAddrs
 		t.transportLastUsed[key] = time.Now()
 		closeH3 = t.evictTransportOriginLocked(key)
 	} else {
@@ -1441,7 +1455,7 @@ func (t *automaticHTTP3Transport) evictTransportOriginLocked(exclude string) []a
 	delete(t.transportLastUsed, winner.key)
 	if winner.tcp != nil {
 		delete(t.tcpTransports, winner.key)
-		delete(t.tcpECHCandidates, winner.key)
+		delete(t.tcpOriginAddrs, winner.key)
 		winner.tcp.CloseIdleConnections()
 		return nil
 	}
