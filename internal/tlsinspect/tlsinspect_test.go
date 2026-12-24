@@ -969,3 +969,13 @@ func TestRender(t *testing.T) {
 		}
 	})
 }
+
+func TestInspectionReportsNoSNIForIPLiteral(t *testing.T) {
+	for _, host := range []string{"192.0.2.1", "fe80::1%eth0"} {
+		p := core.TestPrinter(false)
+		renderConnection(p, &tls.ConnectionState{Version: tls.VersionTLS13}, nil, connectionInfo{ServerName: host})
+		if out := string(p.Bytes()); !strings.Contains(out, "SNI: not sent (IP address)") {
+			t.Errorf("host %s: SNI is reported as sent:\n%s", host, out)
+		}
+	}
+}

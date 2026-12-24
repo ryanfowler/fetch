@@ -601,6 +601,10 @@ func renderVerboseInspection(p *core.Printer, cs *tls.ConnectionState, info *cli
 	if sni == "" {
 		sni = meta.ServerName
 	}
+	if net.ParseIP(core.TLSVerificationName(sni)) != nil {
+		// TLS does not permit an IP address in the SNI extension.
+		sni = "not sent (IP address)"
+	}
 	if sni != "" {
 		writeVerboseInspectionField(p, "SNI", sni)
 	}
