@@ -452,6 +452,8 @@ func (r *Resolver) DiscoverService(ctx context.Context, host string, typ uint16,
 		return values, nil
 	}
 	addressLookup := func(ctx context.Context, name string) ([]net.IPAddr, error) {
+		ctx, cancel := r.discoveryContext(ctx)
+		defer cancel()
 		values, err := r.LookupIPAddr(ctx, name)
 		if err != nil {
 			return nil, classifyDiscoveryError(err, authenticated)
@@ -462,6 +464,20 @@ func (r *Resolver) DiscoverService(ctx context.Context, host string, typ uint16,
 	result.Authenticated = authenticated
 	result.Security = security
 	return result, err
+}
+
+// discoveryContext limits the time of one discovery query over TCP, TLS, or
+// QUIC. Discovery is optional, so a server that does not answer must not delay
+// a request without a deadline forever. The other transports have their own
+// limits.
+func (r *Resolver) discoveryContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if r.endpoint != nil {
+		switch r.endpoint.Transport {
+		case TransportTCP, TransportTLS, TransportQUIC:
+			return context.WithTimeout(ctx, dnsTransactionTimeout)
+		}
+	}
+	return ctx, func() {}
 }
 
 func (r *Resolver) lookupServiceRecords(ctx context.Context, host string, typ uint16) ([]Record, error) {
@@ -476,6 +492,8 @@ func (r *Resolver) lookupServiceRecords(ctx context.Context, host string, typ ui
 		return nil, err
 	}
 	question := Question{Name: qname, Type: typ, Class: 1}
+	ctx, cancel := r.discoveryContext(ctx)
+	defer cancel()
 	var message *Message
 	switch {
 	case r.endpoint == nil:

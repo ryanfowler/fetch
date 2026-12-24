@@ -26,6 +26,7 @@ omits `Content-Length`.
 | DoH JSON/error response                  | 1 MiB bounded body                        |
 | Default DoH transaction timeout          | 5 seconds when no narrower budget applies |
 | Default UDP DNS transaction timeout      | 5 seconds without a request timeout       |
+| HTTPS record query over TCP, DoT, or DoQ | 5 seconds                                 |
 | Release metadata                         | 1 MiB                                     |
 | Update checksum sidecar                  | 1 KiB                                     |
 | Update archive                           | 128 MiB                                   |

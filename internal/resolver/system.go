@@ -172,7 +172,9 @@ func RotateSystemResolverPolicy(policy SystemResolverPolicy) SystemResolverPolic
 
 // QueryMetadata describes how a system resolver query completed. Server is
 // set only when a nameserver produced a response, so callers do not mistake a
-// configured-but-unreachable nameserver for the responder. Attempts counts
+// configured-but-unreachable nameserver for the responder. Transport is the
+// transport to Server, and TCPFallback reports a fallback for any nameserver.
+// Attempts counts
 // configured nameservers tried, including the successful one.
 type QueryMetadata struct {
 	Server      string
@@ -243,14 +245,12 @@ func QuerySystemTypeDetailed(ctx context.Context, policy SystemResolverPolicy, h
 		message, fallback, err := lookupUDPMessage(ctx, server, host, typ, attempts, timeout)
 		totalFallback = totalFallback || fallback
 		metadata.TCPFallback = totalFallback
-		if fallback {
-			metadata.Transport = TransportTCP
-		}
 		if err != nil {
 			if fallback {
 				// A truncated UDP response proves that this nameserver
 				// answered, even when its TCP retry fails.
 				metadata.Server = server
+				metadata.Transport = TransportTCP
 			}
 			lastErr = err
 			continue
@@ -258,6 +258,10 @@ func QuerySystemTypeDetailed(ctx context.Context, policy SystemResolverPolicy, h
 		// This server returned a correlated DNS response, even if the response
 		// later fails RCODE or answer authorization checks.
 		metadata.Server = server
+		metadata.Transport = TransportUDP
+		if fallback {
+			metadata.Transport = TransportTCP
+		}
 		switch message.Header.RCode {
 		case rcodeServFail, rcodeNotImp, rcodeRefused:
 			// This nameserver cannot answer, but another one can. The platform

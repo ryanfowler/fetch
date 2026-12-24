@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -122,6 +124,29 @@ func TestResolveHTTPSDelayedTargetSupplementsHints(t *testing.T) {
 	if got := result.Candidates[0].Addresses; len(got) != 2 {
 		t.Fatalf("addresses = %v, want hint and delayed target address", got)
 	}
+}
+
+func TestDiscoverServiceLimitsTimeOfStreamQueries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// The server accepts the connection and never answers.
+		res := New(Config{
+			Endpoint: &Endpoint{Transport: TransportTCP, ConnectHost: "192.0.2.1", Port: 53},
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				client, server := net.Pipe()
+				go func() { _, _ = io.Copy(io.Discard, server) }()
+				t.Cleanup(func() { _ = server.Close() })
+				return client, nil
+			},
+		})
+		started := time.Now()
+		_, err := res.DiscoverHTTPS(t.Context(), "example.com", 443, nil)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("error = %v, want a deadline error", err)
+		}
+		if elapsed := time.Since(started); elapsed != dnsTransactionTimeout {
+			t.Errorf("discovery took %s, want %s", elapsed, dnsTransactionTimeout)
+		}
+	})
 }
 
 func TestDiscoveryDowngradePolicy(t *testing.T) {
