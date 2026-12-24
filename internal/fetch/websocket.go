@@ -184,8 +184,10 @@ func handleWebSocket(ctx context.Context, r *Request, c *client.Client, req *htt
 	// file. When stdin is a terminal or /dev/null, pass nil so we run in
 	// read-only mode (unless interactive). The session closes stdin when
 	// it ends; the wrapper makes that close stop a read of an idle pipe.
+	// An initial message from stdin ("-d @-") uses all of stdin. Its EOF
+	// must not start the close handshake before the replies arrive.
 	var stdin io.Reader
-	if !interactive {
+	if !interactive && !r.DataFromStdin {
 		if info, err := os.Stdin.Stat(); err == nil {
 			if info.Size() > 0 || info.Mode()&os.ModeNamedPipe != 0 {
 				stdin = core.NewInterruptibleReader(os.Stdin)
