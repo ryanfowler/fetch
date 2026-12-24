@@ -131,7 +131,7 @@ func handleWebTransport(ctx context.Context, r *Request, c *client.Client, req *
 	if err != nil {
 		return 1, err
 	}
-	resp, session, err := t.Dial(dialCtx, req.URL.String(), req.Header)
+	resp, session, err := t.Dial(dialCtx, webTransportURL(req), req.Header)
 	if resp != nil {
 		c.SetResponseCookies(req.URL, resp)
 	}
@@ -174,6 +174,17 @@ func handleWebTransport(ctx context.Context, r *Request, c *client.Client, req *
 	initialOwned = false
 	stdout := &flushPrinterWriter{printer: r.PrinterHandle.Stdout()}
 	return wtStatus(wt.Run(ctx, wt.Config{Session: webTransportSession{session}, Stdin: stdin, Stdout: stdout, Mode: r.WTMode, DatagramMode: r.WTDgramMode, InitialPayloadSet: initialSet && initialReader == nil, InitialPayload: nil, InitialReader: initialReader, TerminalOutput: core.IsStdoutTerm && r.WTMode == core.WTStream}))
+}
+
+// webTransportURL returns the session URL for req. The WebTransport library
+// sends the host of this URL as the :authority and has no other way to set it.
+// So the URL gets the value of req.Host, which is the host that AWS SigV4 signs.
+func webTransportURL(req *http.Request) string {
+	target := *req.URL
+	if req.Host != "" {
+		target.Host = req.Host
+	}
+	return target.String()
 }
 
 type flushPrinterWriter struct{ printer *core.Printer }
