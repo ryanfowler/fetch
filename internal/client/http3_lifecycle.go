@@ -220,6 +220,9 @@ func roundTripHTTP3WithDone(rt h3RoundTripper, req *http.Request, done func()) (
 		}
 		return nil, errors.New("HTTP/3 transport returned a nil response")
 	}
+	// Expose the caller's request, as net/http does. The context of sent ends
+	// with the response body, and its body wrappers belong to this exchange.
+	resp.Request = req
 	if resp.Body == nil {
 		state.abort()
 		state.stop()
@@ -229,8 +232,6 @@ func roundTripHTTP3WithDone(rt h3RoundTripper, req *http.Request, done func()) (
 		}
 		return resp, nil
 	}
-
-	resp.Request = sent
 	resp.Body = newH3ResponseBody(resp.Body, ctx, cancel, state, done)
 	return resp, nil
 }
@@ -358,6 +359,8 @@ type h3ResponseBody struct {
 	cancel context.CancelFunc
 	state  *h3RequestState
 	onDone func()
+	// readErr is the error that ended the body. Later reads return it again.
+	readErr error
 
 	once sync.Once
 	done chan struct{}
@@ -378,6 +381,15 @@ func (b *h3ResponseBody) watchContext() {
 }
 
 func (b *h3ResponseBody) Read(p []byte) (int, error) {
+	if b.readErr != nil {
+		return 0, b.readErr
+	}
+	n, err := b.read(p)
+	b.readErr = err
+	return n, err
+}
+
+func (b *h3ResponseBody) read(p []byte) (int, error) {
 	if cause := context.Cause(b.ctx); cause != nil {
 		b.finish()
 		return 0, classifyHTTP3BodyCause(cause)
