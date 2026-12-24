@@ -6,11 +6,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/ryanfowler/fetch/internal/aws"
+	"github.com/ryanfowler/fetch/internal/core"
 )
 
 func TestSignAWSRequestUsesCurrentBody(t *testing.T) {
@@ -28,6 +30,31 @@ func TestSignAWSRequestUsesCurrentBody(t *testing.T) {
 	want := hexSHA256([]byte("final body"))
 	if got != want {
 		t.Fatalf("payload hash = %s, want %s", got, want)
+	}
+}
+
+func TestAWSRequestSendsTheSignedHost(t *testing.T) {
+	type received struct{ host, path string }
+	requests := make(chan received, 1)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- received{r.Host, r.URL.EscapedPath()}
+	}))
+	defer proxy.Close()
+
+	r := testAWSRequest()
+	// The proxy receives the request, so the URL can use the default port.
+	r.URL = mustParseURL("http://example.com:80/a//b/../c%20d")
+	r.Proxy = mustParseURL(proxy.URL)
+	r.HTTP = core.HTTP1
+	r.Discard = true
+	r.PrinterHandle = core.NewHandle(core.ColorOff)
+	r.Verbosity = core.VSilent
+	if code := Fetch(t.Context(), r); code != 0 {
+		t.Fatalf("Fetch() = %d, want 0", code)
+	}
+	got := <-requests
+	if want := (received{"example.com", "/a//b/../c%20d"}); got != want {
+		t.Fatalf("received %+v, want the signed host and the original path %+v", got, want)
 	}
 }
 

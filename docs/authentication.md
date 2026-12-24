@@ -143,6 +143,12 @@ For temporary credentials, also set `AWS_SESSION_TOKEN`. `fetch` sends it as
 duplicate query parameters, sorts their AWS-encoded keys and values, and treats
 `+` as a literal plus sign.
 
+The signature uses the normalized path: `fetch` removes empty and dot segments,
+as AWS does when it verifies the request. S3 services use the path without this
+change. The URL that `fetch` sends does not change. If the URL or a custom
+`Host` header contains the default port, `fetch` does not include that port in
+the signed `Host` header or in the `Host` header that it sends.
+
 When AWS signing is enabled, it generates the `Authorization` header. AWS
 credentials and signing headers are removed before a cross-origin redirect.
 
