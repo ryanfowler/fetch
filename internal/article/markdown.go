@@ -476,11 +476,14 @@ func (r *renderer) listItemParts(node *html.Node) ([]listPart, error) {
 	return parts, nil
 }
 
+// maxListNumber is the largest number that CommonMark permits in a list marker.
+const maxListNumber = 999_999_999
+
 func (r *renderer) list(node *html.Node) (string, error) {
 	ordered := nodeTag(node) == "ol"
 	start := 1
 	if ordered {
-		if value, err := strconv.Atoi(attr(node, "start")); err == nil && value > 0 {
+		if value, err := strconv.Atoi(attr(node, "start")); err == nil && value >= 0 && value <= maxListNumber {
 			start = value
 		}
 	}
@@ -1032,6 +1035,14 @@ func longestRun(value string, target rune) int {
 	return longest
 }
 
+// isLineTag reports whether an element in preformatted text is on lines of its
+// own. The cells of a table row are on the same line.
+func isLineTag(tag string) bool {
+	return isBlockTag(tag) && tag != "td" && tag != "th"
+}
+
+// rawText returns the text of node with its whitespace. Each block element in
+// node starts and ends a line, because code often has one element per line.
 func (r *renderer) rawText(node *html.Node) (string, error) {
 	if node == nil || isOmitted(node) {
 		return "", nil
@@ -1044,6 +1055,25 @@ func (r *renderer) rawText(node *html.Node) (string, error) {
 	stack := []frame{{node: node}}
 	active := make(map[*html.Node]bool)
 	var out strings.Builder
+	lineStart := true     // out is empty or ends with a newline
+	lineBlank := true     // the last line of out has only spaces and tabs
+	afterElement := false // a block element ended after the last text
+	write := func(text string) error {
+		if text == "" {
+			return nil
+		}
+		lineStart = strings.HasSuffix(text, "\n")
+		lastLine := text[strings.LastIndexByte(text, '\n')+1:]
+		lineBlank = (lineBlank || len(lastLine) < len(text)) && strings.Trim(lastLine, " \t") == ""
+		afterElement = false
+		return appendBounded(&out, text)
+	}
+	startLine := func() error {
+		if lineStart {
+			return nil
+		}
+		return write("\n")
+	}
 	for len(stack) > 0 {
 		last := len(stack) - 1
 		current := stack[last]
@@ -1051,15 +1081,24 @@ func (r *renderer) rawText(node *html.Node) (string, error) {
 		if current.node == nil || isOmitted(current.node) {
 			continue
 		}
+		isLine := current.node != node && current.node.Type == html.ElementNode && isLineTag(nodeTag(current.node))
 		if current.exit {
 			delete(active, current.node)
+			afterElement = afterElement || isLine
 			continue
 		}
 		if active[current.node] || current.depth >= MaxMarkdownDepth {
 			continue
 		}
 		if current.node.Type == html.TextNode {
-			if err := appendBounded(&out, current.node.Data); err != nil {
+			// The source can also have a newline between the elements. That
+			// newline ends the line, so do not add a second one.
+			if afterElement && !strings.HasPrefix(strings.TrimLeft(current.node.Data, " \t"), "\n") {
+				if err := startLine(); err != nil {
+					return "", err
+				}
+			}
+			if err := write(current.node.Data); err != nil {
 				return "", err
 			}
 			continue
@@ -1067,8 +1106,15 @@ func (r *renderer) rawText(node *html.Node) (string, error) {
 		if current.node.Type != html.ElementNode && current.node.Type != html.DocumentNode {
 			continue
 		}
-		if nodeTag(current.node) == "br" {
-			if err := appendBounded(&out, "\n"); err != nil {
+		isBreak := nodeTag(current.node) == "br"
+		// Spaces before an element are its indent, not a line of their own.
+		if afterElement && (isLine || isBreak) || isLine && !lineBlank {
+			if err := startLine(); err != nil {
+				return "", err
+			}
+		}
+		if isBreak {
+			if err := write("\n"); err != nil {
 				return "", err
 			}
 			continue
