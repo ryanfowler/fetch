@@ -595,24 +595,11 @@ func upsertCookie(cookies []SessionCookie, cookie SessionCookie) []SessionCookie
 func (s *Session) Jar() http.CookieJar {
 	jar := newCookieJar()
 
-	// Pre-populate the jar with saved cookies, grouped by URL.
-	byURL := make(map[string][]*http.Cookie)
+	// Pre-populate the jar with the saved cookies, in their saved order.
 	s.mu.Lock()
 	cookies := cloneCookies(s.Cookies)
 	s.mu.Unlock()
 	for _, c := range cookies {
-		scheme := "http"
-		if c.Secure {
-			scheme = "https"
-		}
-		host := c.Domain
-		// url.URL requires brackets around an IPv6 literal. The persisted
-		// cookie domain intentionally omits them, so add them only while
-		// rebuilding the jar.
-		if strings.Contains(host, ":") && net.ParseIP(host) != nil {
-			host = "[" + host + "]"
-		}
-		key := fmt.Sprintf("%s://%s%s", scheme, host, c.Path)
 		hc := &http.Cookie{
 			Name:     c.Name,
 			Value:    c.Value,
@@ -633,14 +620,7 @@ func (s *Session) Jar() http.CookieJar {
 		case "none":
 			hc.SameSite = http.SameSiteNoneMode
 		}
-		byURL[key] = append(byURL[key], hc)
-	}
-	for rawURL, cookies := range byURL {
-		u, err := url.Parse(rawURL)
-		if err != nil {
-			continue
-		}
-		jar.SetCookies(u, cookies)
+		jar.SetCookies(savedCookieURL(c), []*http.Cookie{hc})
 	}
 
 	return &sessionJar{jar: jar, session: s}
@@ -728,8 +708,13 @@ func containsCookieKey(cookies []SessionCookie, key cookieKey) bool {
 	return false
 }
 
-func (j *sessionJar) removeFromJar(c SessionCookie) {
+// savedCookieURL returns the URL that gives access to a saved cookie in a
+// cookiejar. The cookie path is a plain string, not an escaped URL path, so do
+// not parse it: a path such as "/100%" is valid for a cookie.
+func savedCookieURL(c SessionCookie) *url.URL {
 	host := c.Domain
+	// url.URL requires brackets around an IPv6 literal. The persisted cookie
+	// domain intentionally omits them.
 	if strings.Contains(host, ":") && net.ParseIP(host) != nil {
 		host = "[" + host + "]"
 	}
@@ -737,12 +722,15 @@ func (j *sessionJar) removeFromJar(c SessionCookie) {
 	if c.Secure {
 		scheme = "https"
 	}
-	u := &url.URL{Scheme: scheme, Host: host, Path: normalizeCookiePath(c.Path)}
+	return &url.URL{Scheme: scheme, Host: host, Path: normalizeCookiePath(c.Path)}
+}
+
+func (j *sessionJar) removeFromJar(c SessionCookie) {
 	deletion := &http.Cookie{Name: c.Name, Path: normalizeCookiePath(c.Path), MaxAge: -1}
 	if !c.HostOnly {
 		deletion.Domain = c.Domain
 	}
-	j.jar.SetCookies(u, []*http.Cookie{deletion})
+	j.jar.SetCookies(savedCookieURL(c), []*http.Cookie{deletion})
 }
 
 func (j *sessionJar) Cookies(u *url.URL) []*http.Cookie {
