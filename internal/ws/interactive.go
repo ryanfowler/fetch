@@ -208,7 +208,7 @@ func runInteractive(ctx context.Context, cfg Config) error {
 			if im.localEOF && im.sending {
 				// Close after all writes. Ctrl+C still ends the session
 				// if the peer never reads the messages.
-				im.setStatus("closing after the message is sent")
+				im.setStatus("closing after all messages are sent")
 			}
 
 		case msg := <-received:
@@ -949,6 +949,9 @@ func (im *interactiveMode) sendNext(ctx context.Context) {
 	text := im.queued[0]
 	im.queued[0] = ""
 	im.queued = im.queued[1:]
+	if len(im.queued) == 0 {
+		im.queued = nil // Release the space of a long queue.
+	}
 	im.queuedBytes -= int64(len(text)) + queuedSendMessageBytes
 	im.sendText(ctx, text)
 }
