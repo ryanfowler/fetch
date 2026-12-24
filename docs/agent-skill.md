@@ -18,6 +18,10 @@ Supported agents are `auto`, `agents`, `codex`, `claude`, `gemini`, `pi`, and
 five known locations; it does not scan the home directory. User scope uses the
 user home directory. Project scope uses the current working directory.
 
+After you update `fetch`, run `--install-skill` again to update the skill. An
+unmodified installation from another `fetch` version does not need `--force`,
+for an update or for a removal.
+
 Use `--dry-run` to display destinations without writing. Use `--force` only when
 a managed installation has changed and you have reviewed the displayed paths.
 Interactive installs and removals ask for confirmation. Noninteractive forced
@@ -27,8 +31,9 @@ actions must specify `--force`.
 
 The embedded bundle contains `SKILL.md`, references, and evaluation fixtures.
 Installation is offline. Each installation has a `.fetch-skill.json` manifest
-with file paths, sizes, and SHA-256 digests. Modified or unknown files refuse
-replacement or removal unless `--force` is supplied. An unrecognized directory
+with file paths, sizes, and SHA-256 digests. If the files do not match this
+manifest, or if there are unknown files, replacement and removal need
+`--force`. Different file permissions are not a modification. An unrecognized directory
 is never recursively removed just because it is named `fetch`.
 
 Destination components are checked for symlinks, writes use private directories
