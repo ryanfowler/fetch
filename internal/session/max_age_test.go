@@ -14,7 +14,9 @@ func TestSessionJarLargeMaxAgeDoesNotOverflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, maxAge := range []int{int(math.MaxInt64 / time.Second), 9999999999, math.MaxInt} {
+	for _, seconds := range []int64{int64(math.MaxInt64 / time.Second), 9999999999, math.MaxInt64} {
+		// On a 32-bit platform, use the largest possible Max-Age.
+		maxAge := int(min(seconds, math.MaxInt))
 		sess, err := Load("large-max-age")
 		if err != nil {
 			t.Fatal(err)
