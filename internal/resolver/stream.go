@@ -56,6 +56,7 @@ type StreamConfig struct {
 // StreamClient pipelines DNS queries over one stream and correlates responses
 // by transaction ID. Query may be called concurrently.
 type StreamClient struct {
+	cfg    StreamConfig
 	conn   net.Conn
 	reader *bufio.Reader
 
@@ -101,6 +102,7 @@ func NewStreamClient(ctx context.Context, cfg StreamConfig) (*StreamClient, erro
 		return nil, err
 	}
 	client := &StreamClient{
+		cfg:     cfg,
 		conn:    conn,
 		reader:  bufio.NewReaderSize(conn, maxStreamBuffered),
 		pending: make(map[uint16]*streamPending),
@@ -202,7 +204,31 @@ func LookupStreamMessage(ctx context.Context, cfg StreamConfig, name string, typ
 
 // Query sends one query and waits for its correlated response. Multiple Query
 // calls may share the connection and responses may arrive in any order.
+//
+// A server may close the connection before it answers every pipelined query.
+// RFC 7766 then requires the client to retry, so Query sends an unanswered
+// query one more time, on a connection of its own.
 func (c *StreamClient) Query(ctx context.Context, name string, typ uint16) (*Message, error) {
+	message, err := c.exchange(ctx, name, typ)
+	if _, lost := errors.AsType[*streamLostError](err); !lost {
+		return message, err
+	}
+	retry, err := NewStreamClient(ctx, c.cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer retry.Close()
+	return retry.exchange(ctx, name, typ)
+}
+
+// streamLostError reports that the peer ended the connection. The queries
+// without a response can be sent again.
+type streamLostError struct{ err error }
+
+func (e *streamLostError) Error() string { return "DNS stream closed by server: " + e.err.Error() }
+func (e *streamLostError) Unwrap() error { return e.err }
+
+func (c *StreamClient) exchange(ctx context.Context, name string, typ uint16) (*Message, error) {
 	questionName, err := ParseName(name)
 	if err != nil {
 		return nil, err
@@ -237,10 +263,19 @@ func (c *StreamClient) Query(ctx context.Context, name string, typ uint16) (*Mes
 	}
 	if err, wrote := c.writeQuery(ctx, query); err != nil {
 		c.removePending(id, pending)
-		if wrote || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)) {
-			c.failAll(err)
+		if ctxErr := contextError(ctx); ctxErr != nil {
+			if wrote {
+				c.failAll(ctxErr)
+			}
+			return nil, ctxErr
 		}
-		return nil, err
+		if !isTimeout(err) {
+			err = &streamLostError{err: err}
+		}
+		c.failAll(err)
+		// The write can fail because the connection is already closed. Report
+		// the first cause.
+		return nil, c.closeError()
 	}
 	select {
 	case result := <-pending.result:
@@ -257,14 +292,18 @@ func (c *StreamClient) Query(ctx context.Context, name string, typ uint16) (*Mes
 			return result.message, result.err
 		default:
 		}
-		c.mu.Lock()
-		err := c.closeErr
-		c.mu.Unlock()
-		if err == nil {
-			err = net.ErrClosed
-		}
-		return nil, err
+		return nil, c.closeError()
 	}
+}
+
+// closeError returns the reason that the connection closed.
+func (c *StreamClient) closeError() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closeErr == nil {
+		return net.ErrClosed
+	}
+	return c.closeErr
 }
 
 func (c *StreamClient) allocateQueryLocked(name string, typ uint16) (uint16, []byte, error) {
@@ -344,6 +383,8 @@ func (c *StreamClient) readLoop() {
 		if _, err := io.ReadFull(c.reader, length[:]); err != nil {
 			if isTimeout(err) {
 				err = errors.New("DNS stream idle lifetime exceeded")
+			} else {
+				err = &streamLostError{err: err}
 			}
 			c.failAll(err)
 			return
@@ -359,6 +400,9 @@ func (c *StreamClient) readLoop() {
 		}
 		packet := make([]byte, n)
 		if _, err := io.ReadFull(c.reader, packet); err != nil {
+			if !isTimeout(err) {
+				err = &streamLostError{err: err}
+			}
 			c.failAll(err)
 			return
 		}

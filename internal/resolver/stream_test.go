@@ -14,6 +14,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -388,5 +389,85 @@ func TestStreamClientQuestionMismatchFailsOnlyItsQuery(t *testing.T) {
 	}
 	if err := <-serverErr; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// startClosingStreamServer reads one query from each connection, writes the
+// answer if answer is true, and closes the connection. It returns the endpoint
+// and the number of accepted connections.
+func startClosingStreamServer(t *testing.T, answer bool) (*Endpoint, *atomic.Int64) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	accepted := new(atomic.Int64)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			go func() {
+				defer conn.Close()
+				var length [2]byte
+				if _, err := io.ReadFull(conn, length[:]); err != nil {
+					return
+				}
+				query := make([]byte, int(binary.BigEndian.Uint16(length[:])))
+				if _, err := io.ReadFull(conn, query); err != nil || !answer {
+					return
+				}
+				response := streamReply(t, query)
+				binary.BigEndian.PutUint16(length[:], uint16(len(response)))
+				_, _ = conn.Write(append(length[:], response...))
+			}()
+		}
+	}()
+	endpoint, err := ParseEndpoint("tcp://" + listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return endpoint, accepted
+}
+
+func TestStreamClientRetriesUnansweredQueries(t *testing.T) {
+	endpoint, accepted := startClosingStreamServer(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, err := NewStreamClient(ctx, StreamConfig{Endpoint: endpoint})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	var queries []Question
+	for _, name := range []string{"a.example", "b.example", "c.example"} {
+		queries = append(queries, Question{Name: mustName(t, name), Type: dnsTypeA})
+	}
+	messages, err := client.QueryMany(ctx, queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, message := range messages {
+		if !message.Questions[0].Name.Equal(queries[i].Name) || len(message.Answers) != 1 {
+			t.Errorf("response %d = %+v", i, message)
+		}
+	}
+	if got := accepted.Load(); got > int64(1+len(queries)) {
+		t.Fatalf("client opened %d connections for %d queries", got, len(queries))
+	}
+}
+
+func TestStreamClientRetriesOnlyOnce(t *testing.T) {
+	endpoint, accepted := startClosingStreamServer(t, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := LookupStreamMessage(ctx, StreamConfig{Endpoint: endpoint}, "example.com", dnsTypeA); err == nil {
+		t.Fatal("lookup succeeded without a response")
+	}
+	if got := accepted.Load(); got != 2 {
+		t.Fatalf("client opened %d connections, want 2", got)
 	}
 }
