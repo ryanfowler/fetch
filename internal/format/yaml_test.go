@@ -1,6 +1,7 @@
 package format
 
 import (
+	"math/rand/v2"
 	"strings"
 	"testing"
 
@@ -186,5 +187,74 @@ func TestFormatYAMLPreservesStructure(t *testing.T) {
 		if output != input {
 			t.Errorf("FormatYAML(%q) = %q, want original preserved", input, output)
 		}
+	}
+}
+
+func TestFormatYAMLKeepsSourceText(t *testing.T) {
+	inputs := []string{
+		"name: \"caf\\u00e9 au lait\"\nport: 80\n",
+		"a: \"\\xe9\"\nb: \"\\U0001F600\"\nc: \"\\ud83d\\ude00\"\n",
+		"a: \"\\\"\\\\\" # comment\n\"k\\u00e9y\": 1\n",
+		"a: \"x\n  y\\\n  z\"\n",
+		"a: 'it''s'\nb: 'x\n\n  y'\n",
+		"\n\n# c\n\na: 1   \n\n",
+		"a: |+\n  x\n   y\n\n\nb: >-\n  z\n",
+		"a: |2 # c\n    x\n",
+		"%YAML 1.2\n---\na: &x !!str 1\nb: *x\n<<: *x\n...\n",
+		"- {x: 1, y: [1,2]}\n-   ~\n-\tb\n",
+		"? a\n: b\n",
+		"a: !Tag\n  - b\n",
+		"a: !Tag",
+		"\ufeffa: 1\n",
+	}
+	for _, input := range inputs {
+		p := core.TestPrinter(false)
+		if err := FormatYAML([]byte(input), p); err != nil {
+			t.Errorf("FormatYAML(%q) error = %v", input, err)
+		} else if got := string(p.Bytes()); got != input {
+			t.Errorf("FormatYAML(%q) = %q, want the input", input, got)
+		}
+	}
+}
+
+// TestFormatYAMLNeverChangesText builds many inputs, also unusual and invalid
+// ones. The formatter must return an error or the exact input.
+func TestFormatYAMLNeverChangesText(t *testing.T) {
+	parts := []string{
+		"a", "b: 1", "- x", " ", "  ", "\n", "\n", "\"q\\u00e9\"", "'s'", "# c",
+		"|", "|-", ">", "&x", "*x", "!t", "{a: 1}", "[1, 2]", ":", " : ", "é",
+		"?", "---\n", "0x1F", "~", "@", "\"", "'", "\\", "\t",
+	}
+	rnd := rand.New(rand.NewPCG(1, 2))
+	formatted := 0
+	const total = 20_000
+	for range total {
+		var sb strings.Builder
+		for range 2 + rnd.IntN(9) {
+			sb.WriteString(parts[rnd.IntN(len(parts))])
+		}
+		input := sb.String()
+		p := core.TestPrinter(false)
+		if FormatYAML([]byte(input), p) != nil {
+			continue
+		}
+		formatted++
+		if got := string(p.Bytes()); got != input {
+			t.Fatalf("FormatYAML(%q) = %q, want the input", input, got)
+		}
+	}
+	if formatted < total/4 {
+		t.Fatalf("only %d of %d inputs were formatted", formatted, total)
+	}
+}
+
+func TestFormatYAMLControlCharacters(t *testing.T) {
+	p := core.TestPrinter(false)
+	if err := FormatYAML([]byte("a: 1\r\nb: \"x\x1b[31m\"\r\n"), p); err != nil {
+		t.Fatal(err)
+	}
+	want := "a: 1\nb: \"x\\x1b[31m\"\n"
+	if got := string(p.Bytes()); got != want {
+		t.Fatalf("FormatYAML() = %q, want %q", got, want)
 	}
 }
