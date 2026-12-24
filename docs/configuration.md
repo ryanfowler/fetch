@@ -170,8 +170,10 @@ Configure Encrypted ClientHello behavior.
 **Type**: String
 **Values**: `auto`, `on`, `off`
 
-Select automatic, forced, or disabled paging. The legacy `no-pager` boolean
-remains supported and disables paging when true.
+Select automatic, forced, or disabled paging. `pager` and `no-pager` control
+the same behavior. A `pager` mode from a higher-precedence scope, such as the
+`--pager` flag or a host section, overrides `no-pager`. In one scope,
+`no-pager = true` overrides `pager`.
 
 #### `sort-headers`
 
@@ -186,7 +188,9 @@ duplicate values remain deterministic in CLI output.
 **Type**: Boolean
 **Default**: `false`
 
-Disable piping output through a pager like `less`.
+Disable piping output through a pager like `less`. This is equivalent to
+`pager = off`. It overrides a `pager` mode from the same scope and from a
+lower-precedence scope.
 
 ```ini
 # Disable pager

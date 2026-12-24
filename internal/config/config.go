@@ -294,13 +294,16 @@ func (c *Config) Merge(c2 *Config) []string {
 			add("no-encode")
 		}
 	}
-	if c.NoPager == nil {
+	// pager and no-pager also control the same behavior, with the same rules.
+	hasPager := c.Pager != core.PagerUnknown
+	hasNoPager := c.NoPager != nil && *c.NoPager
+	if c.NoPager == nil && !hasPager {
 		c.NoPager = c2.NoPager
 		if c2.NoPager != nil {
 			add("no-pager")
 		}
 	}
-	if c.Pager == core.PagerUnknown {
+	if !hasPager && !hasNoPager {
 		c.Pager = c2.Pager
 		if c2.Pager != core.PagerUnknown {
 			add("pager")
