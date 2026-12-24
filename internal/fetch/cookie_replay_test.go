@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,7 +93,7 @@ func TestReplaySendsCurrentJarCookiesOnce(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var got []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				got = append(got, req.Header.Get("Cookie"))
+				got = append(got, strings.Join(req.Header.Values("Cookie"), "\n"))
 				tt.handler(w, req, len(got))
 			}))
 			defer server.Close()
