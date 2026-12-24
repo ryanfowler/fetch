@@ -196,7 +196,10 @@ get_asset_urls() {
     return
   fi
 
-  # Parse one JSON object at a time. Matching the complete name field avoids
+  # A record is the text between two "{" characters. An asset spans several
+  # records, because the nested "uploader" object comes between its name and
+  # its download URL. Remember whether the latest name is the wanted one, and
+  # print the URL that belongs to it. Matching the complete name field avoids
   # selecting the checksum URL when looking up the archive (the checksum name
   # contains the archive name as a prefix).
   awk -v wanted="$wanted" '
@@ -204,11 +207,13 @@ get_asset_urls() {
     {
       object=$0
       gsub(/[[:space:]]/, "", object)
-      needle="\"name\":\"" wanted "\""
-      if (index(object, needle) == 0) next
+      if (index(object, "\"name\":\"") != 0) {
+        matched=index(object, "\"name\":\"" wanted "\"") != 0
+      }
       marker="\"browser_download_url\":\""
       start=index(object, marker)
-      if (start == 0) next
+      if (!matched || start == 0) next
+      matched=0
       value=substr(object, start + length(marker))
       sub(/".*/, "", value)
       gsub(/\\\//, "/", value)
@@ -319,7 +324,9 @@ fi
 if [ -e "$INSTALL_DIR" ] || [ -L "$INSTALL_DIR" ]; then
   [ -d "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR" ] || fail "install directory is not a real directory: $INSTALL_DIR"
 else
-  mkdir -p "$INSTALL_DIR" || fail "unable to create install directory: $INSTALL_DIR"
+  # `fetch --update` refuses a directory that its group or others can write.
+  # Some systems have a default umask of 002, so remove those permissions.
+  (umask go-w && mkdir -p "$INSTALL_DIR") || fail "unable to create install directory: $INSTALL_DIR"
 fi
 # Resolve relative custom directories so generated paths cannot be parsed as
 # options by the filesystem utilities below.
