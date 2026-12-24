@@ -2,10 +2,12 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -275,5 +277,123 @@ func TestQuerySystemdResolvedRejectsInvalidName(t *testing.T) {
 	}
 	if _, err := os.Stat(argsFile); !os.IsNotExist(err) {
 		t.Fatal("resolvectl ran for an invalid name")
+	}
+}
+
+// startUDPResponder answers each query with an A record after delay. A
+// non-zero rcode replaces the record. It returns the server address.
+func startUDPResponder(t *testing.T, delay time.Duration, rcode byte) string {
+	t.Helper()
+	server := newUDPTestServer(t)
+	t.Cleanup(server.close)
+	go func() {
+		for {
+			query, client, err := server.readQuery()
+			if err != nil {
+				return
+			}
+			message, err := DecodeMessage(query)
+			if err != nil {
+				return
+			}
+			question := message.Questions[0]
+			var answers []Record
+			if rcode == 0 {
+				answers = []Record{makeRecord(question.Name, dnsTypeA, []byte{192, 0, 2, 55})}
+			}
+			response := responsePacket(query, message.Header.ID, question, answers)
+			response[3] = response[3]&0xf0 | rcode
+			time.Sleep(delay)
+			_, _ = server.udp.WriteToUDP(response, client)
+		}
+	}()
+	return server.addr()
+}
+
+func TestSlowUDPServerUsesTheAvailableBudget(t *testing.T) {
+	t.Parallel()
+	// The server needs longer than all the retransmission intervals.
+	const delay = dnsTransactionAttempts*dnsRetransmissionInterval + 500*time.Millisecond
+	t.Run("caller deadline", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if _, err := lookupWireType(ctx, startUDPResponder(t, delay, 0), "example.com", dnsTypeA); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("resolver timeout", func(t *testing.T) {
+		t.Parallel()
+		policy := SystemResolverPolicy{
+			Nameservers: []string{startUDPResponder(t, delay, 0)},
+			Attempts:    dnsTransactionAttempts,
+			Timeout:     30 * time.Second,
+		}
+		if _, _, err := QuerySystemTypeDetailed(context.Background(), policy, "example.com", dnsTypeA); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestQuerySystemTypeKeepsTimeForLaterNameservers(t *testing.T) {
+	blackHole, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blackHole.Close()
+	server := startUDPResponder(t, 0, 0)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, metadata, err := QuerySystemTypeDetailed(ctx, SystemResolverPolicy{
+		Nameservers: []string{blackHole.LocalAddr().String(), server},
+		Attempts:    1,
+		Timeout:     30 * time.Second,
+	}, "example.com", dnsTypeA)
+	if err != nil || metadata.Server != server {
+		t.Fatalf("responder = %q, error = %v; want %q", metadata.Server, err, server)
+	}
+}
+
+func TestQuerySystemTypeFailsOverAfterServerFailure(t *testing.T) {
+	for _, rcode := range []byte{rcodeServFail, rcodeNotImp, rcodeRefused} {
+		t.Run(RCodeName(uint16(rcode)), func(t *testing.T) {
+			broken := startUDPResponder(t, 0, rcode)
+			working := startUDPResponder(t, 0, 0)
+			policy := SystemResolverPolicy{Nameservers: []string{broken, working}}
+			records, metadata, err := QuerySystemTypeDetailed(context.Background(), policy, "example.com", dnsTypeA)
+			if err != nil || len(records) != 1 {
+				t.Fatalf("records = %v, error = %v; want one record", records, err)
+			}
+			if metadata.Server != working || metadata.Attempts != 2 {
+				t.Fatalf("metadata = %+v, want responder %q after two attempts", metadata, working)
+			}
+
+			// Without a working nameserver, the last failure is the result.
+			policy.Nameservers = []string{startUDPResponder(t, 0, rcodeServFail), broken}
+			_, _, err = QuerySystemTypeDetailed(context.Background(), policy, "example.com", dnsTypeA)
+			var response *RCodeError
+			if !errors.As(err, &response) || response.Code != uint16(rcode) {
+				t.Fatalf("error = %v, want %s", err, RCodeName(uint16(rcode)))
+			}
+		})
+	}
+}
+
+func TestQuerySystemTypeDoesNotFailOverAfterNXDOMAIN(t *testing.T) {
+	policy := SystemResolverPolicy{Nameservers: []string{
+		startUDPResponder(t, 0, rcodeNXDomain), startUDPResponder(t, 0, 0),
+	}}
+	_, metadata, err := QuerySystemTypeDetailed(context.Background(), policy, "example.com", dnsTypeA)
+	var response *RCodeError
+	if !errors.As(err, &response) || response.Code != rcodeNXDomain || metadata.Attempts != 1 {
+		t.Fatalf("metadata = %+v, error = %v; want NXDOMAIN from the first nameserver", metadata, err)
+	}
+}
+
+func TestParseResolvConfKeepsNameserverZone(t *testing.T) {
+	policy := ParseResolvConf("nameserver fe80::1%eth0\nnameserver ::ffff:192.0.2.1\n")
+	if want := []string{"[fe80::1%eth0]:53", "192.0.2.1:53"}; !slices.Equal(policy.Nameservers, want) {
+		t.Fatalf("nameservers = %q, want %q", policy.Nameservers, want)
 	}
 }

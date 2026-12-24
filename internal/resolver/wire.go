@@ -598,12 +598,17 @@ func decodeName(packet []byte, off int) (Name, int, error) {
 const (
 	// DNS retransmission is deliberately short enough to recover from a lost
 	// packet without making a normal lookup unnecessarily slow. A finite
-	// parent context can shorten it further.
+	// parent context can shorten it further. The last transmission waits for
+	// the rest of the transaction budget, because the server can be slow.
 	dnsRetransmissionInterval = time.Second
 	dnsTransactionAttempts    = 2
-	maxDNSWirePacket          = 65535
-	maxDNSTCPFrames           = 8
-	maxDNSTCPBytes            = 256 * 1024
+	// dnsTransactionTimeout is the transaction budget when the caller has no
+	// deadline. It also limits optional lookups, such as service discovery,
+	// that must not use the complete budget of a request.
+	dnsTransactionTimeout = 5 * time.Second
+	maxDNSWirePacket      = 65535
+	maxDNSTCPFrames       = 8
+	maxDNSTCPBytes        = 256 * 1024
 )
 
 func lookupWireIPs(ctx context.Context, serverAddr, host string) ([]net.IPAddr, error) {
@@ -616,14 +621,18 @@ func lookupWireIPs(ctx context.Context, serverAddr, host string) ([]net.IPAddr, 
 // response is truncated, retries the same query over TCP. The boolean reports
 // whether TCP fallback was used so diagnostic callers can explain the result.
 func LookupUDPMessage(ctx context.Context, serverAddr, host string, typ uint16) (*Message, bool, error) {
-	return lookupUDPMessage(ctx, serverAddr, host, typ, dnsTransactionAttempts)
+	return lookupUDPMessage(ctx, serverAddr, host, typ, dnsTransactionAttempts, 0)
 }
 
-func lookupUDPMessage(ctx context.Context, serverAddr, host string, typ uint16, attempts int) (*Message, bool, error) {
+// lookupUDPMessage is LookupUDPMessage with an explicit transmission count and
+// budget. The budget covers the UDP transmissions and the TCP fallback, and the
+// context deadline can shorten it. A zero timeout uses the context deadline, or
+// dnsTransactionTimeout when there is none.
+func lookupUDPMessage(ctx context.Context, serverAddr, host string, typ uint16, attempts int, timeout time.Duration) (*Message, bool, error) {
 	if attempts < 1 {
 		attempts = 1
 	}
-	transactionDeadline := dnsTransactionDeadline(ctx)
+	transactionDeadline := dnsTransactionDeadline(ctx, timeout)
 	raw, id, err := EncodeQuery(host, typ)
 	if err != nil {
 		return nil, false, err
@@ -730,6 +739,16 @@ func transactUDP(ctx context.Context, conn *net.UDPConn, query []byte, id uint16
 		if err != nil {
 			return nil, failure(err)
 		}
+		// A server that already sent a malformed response is not slow. Give a
+		// valid response one more interval, not the rest of the budget.
+		shortenWait := func() {
+			if limit := time.Now().Add(dnsRetransmissionInterval); limit.Before(deadline) {
+				deadline = limit
+			}
+		}
+		if lastDecodeErr != nil {
+			shortenWait()
+		}
 		if err := conn.SetReadDeadline(deadline); err != nil {
 			return nil, err
 		}
@@ -758,6 +777,10 @@ func transactUDP(ctx context.Context, conn *net.UDPConn, query []byte, id uint16
 				// passes those checks but fails strict decoding does not end the
 				// receive window, because a valid response can still follow.
 				lastDecodeErr = decodeErr
+				shortenWait()
+				if err := conn.SetReadDeadline(deadline); err != nil {
+					return nil, err
+				}
 				continue
 			}
 			if !matched {
@@ -934,15 +957,22 @@ func sameUDPAddr(got *net.UDPAddr, expected net.Addr) bool {
 	return got.Port == want.Port && got.IP.Equal(want.IP) && got.Zone == want.Zone
 }
 
-func dnsTransactionDeadline(ctx context.Context) time.Time {
-	if deadline, ok := ctx.Deadline(); ok {
-		return deadline
+// dnsTransactionDeadline returns the earlier of the context deadline and the
+// end of timeout. The same absolute deadline is passed to TCP fallback, so a
+// truncated response cannot turn a bounded UDP transaction into an unbounded
+// stream read.
+func dnsTransactionDeadline(ctx context.Context, timeout time.Duration) time.Time {
+	deadline, ok := ctx.Deadline()
+	if timeout <= 0 {
+		if ok {
+			return deadline
+		}
+		timeout = dnsTransactionTimeout
 	}
-	// An absent request deadline still needs a finite DNS retransmission
-	// window. This same absolute deadline is passed to TCP fallback, so a
-	// truncated response cannot turn a bounded UDP transaction into an
-	// unbounded stream read.
-	return time.Now().Add(dnsRetransmissionInterval * dnsTransactionAttempts)
+	if limit := time.Now().Add(timeout); !ok || limit.Before(deadline) {
+		return limit
+	}
+	return deadline
 }
 
 func receiveDeadline(ctx context.Context, attempt int, transactionDeadline time.Time, attempts int) (time.Time, error) {
@@ -956,20 +986,14 @@ func receiveDeadline(ctx context.Context, attempt int, transactionDeadline time.
 		}
 		return time.Time{}, fmt.Errorf("DNS transaction budget exhausted")
 	}
-	deadline := time.Now().Add(dnsRetransmissionInterval)
+	transmissionsLeft := attempts - attempt
+	if transmissionsLeft <= 1 {
+		return transactionDeadline, nil
+	}
 	// Divide the remaining budget between this and the final possible
 	// transmission. This keeps retransmission inside the parent deadline.
-	transmissionsLeft := attempts - attempt
-	if transmissionsLeft > 1 {
-		share := remaining / time.Duration(transmissionsLeft)
-		if share < dnsRetransmissionInterval {
-			deadline = time.Now().Add(share)
-		}
-	}
-	if transactionDeadline.Before(deadline) {
-		deadline = transactionDeadline
-	}
-	return deadline, nil
+	share := remaining / time.Duration(transmissionsLeft)
+	return time.Now().Add(min(share, dnsRetransmissionInterval)), nil
 }
 
 func closeOnContext(ctx context.Context, conn net.Conn) func() {

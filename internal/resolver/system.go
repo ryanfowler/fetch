@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"runtime"
@@ -34,6 +35,14 @@ type SystemResolverPolicy struct {
 	// provide a resolv.conf path without depending on the host's resolver.
 	UseSystemdResolved bool
 	ResolvConfPath     string
+}
+
+// timeout returns the budget for one nameserver.
+func (p SystemResolverPolicy) timeout() time.Duration {
+	if p.Timeout <= 0 {
+		return defaultSystemResolverTimeout
+	}
+	return p.Timeout
 }
 
 // ParseResolvConf parses nameservers and the supported resolver options from a
@@ -108,10 +117,12 @@ func containsSystemNameserver(values []string, value string) bool {
 }
 
 func parseSystemNameserver(value string) string {
-	if ip := net.ParseIP(value); ip != nil {
-		return net.JoinHostPort(ip.String(), "53")
+	// Unlike net.ParseIP, this accepts the zone of a link-local nameserver.
+	addr, err := netip.ParseAddr(value)
+	if err != nil {
+		return ""
 	}
-	return ""
+	return net.JoinHostPort(addr.Unmap().String(), "53")
 }
 
 var systemResolverRotation atomic.Uint32
@@ -123,6 +134,11 @@ var systemResolverRotation atomic.Uint32
 func QuerySystemHTTPS(ctx context.Context, policy SystemResolverPolicy, host string, typ uint16) ([]Record, error) {
 	if typ != dnsTypeHTTPS && typ != dnsTypeSVCB {
 		return nil, fmt.Errorf("system service lookup does not support DNS type %d", typ)
+	}
+	// Service discovery is optional and can delay a request, so the complete
+	// nameserver list shares one transaction budget.
+	if servers := len(policy.Nameservers); servers > 0 {
+		policy.Timeout = min(policy.timeout(), dnsTransactionTimeout/time.Duration(servers))
 	}
 	records, _, err := QuerySystemType(ctx, policy, host, typ)
 	if err != nil {
@@ -176,9 +192,12 @@ func QuerySystemType(ctx context.Context, policy SystemResolverPolicy, host stri
 
 // QuerySystemTypeDetailed resolves host and reports the nameserver that
 // answered the query. It honors the resolv.conf attempts, rotate, and timeout
-// policy. The transport is UDP unless TCP was needed as a fallback. The
-// detailed result lets diagnostics distinguish failover from the configured
-// nameserver list without changing the compatibility API above.
+// policy. The timeout is the budget for one nameserver, including its
+// retransmissions. A nameserver that does not answer, or that answers with
+// SERVFAIL, NOTIMP, or REFUSED, passes the query to the next one. The
+// transport is UDP unless TCP was needed as a fallback. The detailed result
+// lets diagnostics distinguish failover from the configured nameserver list
+// without changing the compatibility API above.
 //
 // systemd-resolved is consulted only for HTTPS/SVCB because resolvectl does
 // not expose other record types. Its local service identity is reported as
@@ -203,10 +222,6 @@ func QuerySystemTypeDetailed(ctx context.Context, policy SystemResolverPolicy, h
 	if attempts <= 0 {
 		attempts = defaultSystemResolverAttempts
 	}
-	timeout := policy.Timeout
-	if timeout <= 0 {
-		timeout = defaultSystemResolverTimeout
-	}
 	start := 0
 	if policy.Rotate {
 		start = int(systemResolverRotation.Add(1)-1) % len(policy.Nameservers)
@@ -220,9 +235,12 @@ func QuerySystemTypeDetailed(ctx context.Context, policy SystemResolverPolicy, h
 		index := (start + offset) % len(policy.Nameservers)
 		server := policy.Nameservers[index]
 		metadata.Attempts++
-		queryCtx, cancel := context.WithTimeout(ctx, timeout)
-		message, fallback, err := lookupUDPMessage(queryCtx, server, host, typ, attempts)
-		cancel()
+		timeout := policy.timeout()
+		if deadline, ok := ctx.Deadline(); ok {
+			// Keep time for the nameservers that follow a silent one.
+			timeout = min(timeout, time.Until(deadline)/time.Duration(len(policy.Nameservers)-offset))
+		}
+		message, fallback, err := lookupUDPMessage(ctx, server, host, typ, attempts, timeout)
 		totalFallback = totalFallback || fallback
 		metadata.TCPFallback = totalFallback
 		if fallback {
@@ -240,6 +258,13 @@ func QuerySystemTypeDetailed(ctx context.Context, policy SystemResolverPolicy, h
 		// This server returned a correlated DNS response, even if the response
 		// later fails RCODE or answer authorization checks.
 		metadata.Server = server
+		switch message.Header.RCode {
+		case rcodeServFail, rcodeNotImp, rcodeRefused:
+			// This nameserver cannot answer, but another one can. The platform
+			// resolver continues in the same way.
+			lastErr = &RCodeError{Prefix: "DNS response", Code: message.Header.RCode}
+			continue
+		}
 		name, err := ParseName(host)
 		if err != nil {
 			return nil, metadata, err
