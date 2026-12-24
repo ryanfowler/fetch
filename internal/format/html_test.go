@@ -702,6 +702,46 @@ func TestFormatHTMLKeepsMeaningfulContent(t *testing.T) {
 			want:  `<svg><path d="a"/><g><circle r="1"/></g></svg>`,
 		},
 		{
+			name:  "void elements in text",
+			input: `<p>un<wbr>believ<img src=a>able <img src=b> <input>.</p>`,
+			want:  "<p>un<wbr>believ<img src=\"a\">able <img src=\"b\"> <input>.</p>\n",
+		},
+		{
+			name:  "image in a link",
+			input: "<p>(<a href=1><img src=a></a>)</p>",
+			want:  "<p>(<a href=\"1\"><img src=\"a\"></a>)</p>\n",
+		},
+		{
+			name:  "line breaks in text",
+			input: "<div><p>a<br>b<br/>c <b>d</b></p></div>",
+			want:  "<div>\n  <p>a\n    <br>\n    b\n    <br>\n    c <b>d</b>\n  </p>\n</div>\n",
+		},
+		{
+			name:  "comments in text",
+			input: "<p>a<!-- -->b <!-- c --> <b><!-- d -->e</b></p>",
+			want:  "<p>a<!-- -->b <!-- c --> <b><!-- d -->e</b></p>\n",
+		},
+		{
+			name:  "comments next to blocks",
+			input: "<div><!-- a --><p>x</p>\n<!-- b -->\n</div>",
+			want:  "<div>\n  <!-- a -->\n  <p>x</p>\n  <!-- b -->\n</div>\n",
+		},
+		{
+			name:  "inline content between blocks",
+			input: "<div>a <p>b</p> c <i>d</i><p>e</p><img src=a></div>",
+			want:  "<div>a \n  <p>b</p>\n  c <i>d</i>\n  <p>e</p>\n  <img src=\"a\">\n</div>\n",
+		},
+		{
+			name:  "block in an inline element",
+			input: "<div><a><div>x</div></a></div>",
+			want:  "<div><a>\n    <div>x</div>\n  </a></div>\n",
+		},
+		{
+			name:  "no-break space",
+			input: "<p>\u00a0<b>a</b>\u00a0</p>",
+			want:  "<p>\u00a0<b>a</b>\u00a0</p>\n",
+		},
+		{
 			name:  "self-closing tags in HTML and in HTML in SVG",
 			input: `<span/><svg><foreignObject><i/></foreignObject><path/></svg><b/>`,
 			want:  `<span><svg><foreignobject><i></foreignobject><path/></svg><b>`,

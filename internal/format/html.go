@@ -90,17 +90,15 @@ var blockElements = map[string]bool{
 	"dl":         true,
 	"dt":         true,
 	"dd":         true,
-	// Void elements that should be on their own line.
+	// Void elements that should be on their own line. The void elements that
+	// are in a line of text, such as img, are not here, because a line break
+	// next to them is a visible space. Next to a br it is not visible.
 	"hr":     true,
 	"br":     true,
-	"img":    true,
-	"input":  true,
 	"area":   true,
 	"col":    true,
-	"embed":  true,
 	"source": true,
 	"track":  true,
-	"wbr":    true,
 }
 
 // rawTextElements contain content that should not be parsed as HTML.
@@ -177,12 +175,36 @@ func formatHTML(buf []byte, w *core.Printer) error {
 	// Next to a block element it is only layout. So it stays pending until the
 	// next token shows whether inline content follows.
 	afterInline, pendingSpace := false, false
-	writePendingSpace := func(isBlock bool) {
-		if pendingSpace && !isBlock {
+
+	// lineStart is true after a line break that the formatter adds. The
+	// formatter adds one only where whitespace is layout.
+	lineStart := true
+	endLine := func() {
+		w.WriteString("\n")
+		lineStart = true
+	}
+
+	// startToken writes the whitespace before a token. A block token starts on
+	// a new line. Other tokens continue the line.
+	startToken := func(isBlock bool) {
+		if isBlock && !lineStart {
+			endLine()
+		}
+		if lineStart {
+			writeIndent(w, len(stack))
+		} else if pendingSpace {
 			w.WriteString(" ")
 		}
+		lineStart = false
 		pendingSpace = false
 		afterInline = !isBlock
+	}
+	// startBlockChild marks the current element, so that its end tag is on a
+	// new line.
+	startBlockChild := func() {
+		if len(stack) > 0 {
+			stack[len(stack)-1].hasBlockChild = true
+		}
 	}
 
 	for {
@@ -202,11 +224,13 @@ func formatHTML(buf []byte, w *core.Printer) error {
 			return err
 
 		case html.DoctypeToken:
-			// Doctype is always at the start, no need for preceding newline.
-			writePendingSpace(true)
+			startToken(!parent.preserveWhitespace)
 			w.WriteString("<!")
 			writeHTMLDoctype(w, tokenizer.Token())
-			w.WriteString(">\n")
+			w.WriteString(">")
+			if !parent.preserveWhitespace {
+				endLine()
+			}
 
 		case html.StartTagToken:
 			tagName, hasAttr := tokenizer.TagName()
@@ -220,15 +244,9 @@ func formatHTML(buf []byte, w *core.Printer) error {
 				return core.LimitError{Subsystem: "HTML nesting depth", Limit: core.MaxFormatterNestingDepth}
 			}
 
-			writePendingSpace(isBlock)
-
-			// Mark parent as having a block child if this is a block element.
-			if isBlock && len(stack) > 0 {
-				if !stack[len(stack)-1].hasBlockChild {
-					w.WriteString("\n")
-				}
-				stack[len(stack)-1].hasBlockChild = true
-				writeIndent(w, len(stack))
+			startToken(isBlock)
+			if isBlock {
+				startBlockChild()
 			}
 
 			w.WriteString("<")
@@ -241,7 +259,7 @@ func formatHTML(buf []byte, w *core.Printer) error {
 			if !isVoid {
 				stack = append(stack, element)
 			} else if isBlock {
-				w.WriteString("\n")
+				endLine()
 			}
 
 		case html.EndTagToken:
@@ -272,17 +290,18 @@ func formatHTML(buf []byte, w *core.Printer) error {
 				}
 			}
 
-			writePendingSpace(entry.isBlock)
-			if entry.isBlock && entry.hasBlockChild {
-				writeIndent(w, len(stack))
+			if entry.isBlock {
+				pendingSpace = false
 			}
+			startToken(entry.isBlock && entry.hasBlockChild)
+			afterInline = !entry.isBlock
 
 			w.WriteString("</")
 			writeHTMLTagName(w, tagNameStr)
 			w.WriteString(">")
 
 			if found && entry.isBlock {
-				w.WriteString("\n")
+				endLine()
 			}
 
 		case html.SelfClosingTagToken:
@@ -291,15 +310,9 @@ func formatHTML(buf []byte, w *core.Printer) error {
 			element := newHTMLStackEntry(strings.ToLower(tagNameStr), parent)
 			isBlock := element.isBlock
 
-			writePendingSpace(isBlock)
-
-			// Mark parent as having a block child if this is a block element.
-			if isBlock && len(stack) > 0 {
-				if !stack[len(stack)-1].hasBlockChild {
-					w.WriteString("\n")
-				}
-				stack[len(stack)-1].hasBlockChild = true
-				writeIndent(w, len(stack))
+			startToken(isBlock)
+			if isBlock {
+				startBlockChild()
 			}
 
 			w.WriteString("<")
@@ -315,7 +328,7 @@ func formatHTML(buf []byte, w *core.Printer) error {
 			w.WriteString(">")
 
 			if isBlock {
-				w.WriteString("\n")
+				endLine()
 			}
 
 		case html.TextToken:
@@ -325,7 +338,7 @@ func formatHTML(buf []byte, w *core.Printer) error {
 			if rawTextElements[parent.tagName] || parent.preserveWhitespace {
 				if parent.tagName == "style" && !parent.preserveWhitespace {
 					// Format CSS content inside <style> tags.
-					w.WriteString("\n")
+					endLine()
 					trimmedText := bytes.TrimSpace(text)
 					if len(trimmedText) > 0 {
 						if err := FormatCSSIndented(trimmedText, w, len(stack)); err != nil {
@@ -336,6 +349,7 @@ func formatHTML(buf []byte, w *core.Printer) error {
 							w.Set(core.Green)
 							w.WriteUntrusted(text)
 							w.Reset()
+							lineStart = false
 						}
 					}
 					// Mark parent as having block content so closing tag is indented.
@@ -350,17 +364,19 @@ func formatHTML(buf []byte, w *core.Printer) error {
 				// Text that is only whitespace is pending or skipped.
 				// For text with content, normalize by trimming leading/trailing whitespace
 				// but preserve space between inline elements.
-				trimmed := bytes.TrimSpace(text)
+				// A no-break space is not whitespace in HTML.
+				trimmed := bytes.Trim(text, " \t\n\f\r")
 				if len(trimmed) == 0 {
 					pendingSpace = afterInline
 				} else {
-					writePendingSpace(false)
+					atLineStart := lineStart
+					startToken(false)
 					// Check if original text had leading/trailing spaces that should
 					// be preserved for inline element separation.
 					hasLeadingSpace := len(text) > 0 && (text[0] == ' ' || text[0] == '\t' || text[0] == '\n' || text[0] == '\r')
 					hasTrailingSpace := len(text) > 0 && (text[len(text)-1] == ' ' || text[len(text)-1] == '\t' || text[len(text)-1] == '\n' || text[len(text)-1] == '\r')
 
-					if hasLeadingSpace {
+					if hasLeadingSpace && !atLineStart {
 						w.WriteString(" ")
 					}
 					writeHTMLText(w, trimmed)
@@ -371,21 +387,19 @@ func formatHTML(buf []byte, w *core.Printer) error {
 			}
 
 		case html.CommentToken:
-			// Comments are treated like block elements, except where a line
-			// break would change preserved text.
-			writePendingSpace(!parent.preserveWhitespace)
-			if len(stack) > 0 && !parent.preserveWhitespace {
-				if !stack[len(stack)-1].hasBlockChild {
-					w.WriteString("\n")
-				}
-				stack[len(stack)-1].hasBlockChild = true
-				writeIndent(w, len(stack))
+			// A comment is on its own line, except where a line break would
+			// change preserved text or be a space between inline content, as
+			// in "a<!-- -->b".
+			ownLine := !parent.preserveWhitespace && !afterInline
+			startToken(ownLine)
+			if ownLine {
+				startBlockChild()
 			}
 			w.WriteString("<!--")
 			writeHTMLComment(w, htmlCommentText(tokenizer))
 			w.WriteString("-->")
-			if !parent.preserveWhitespace {
-				w.WriteString("\n")
+			if ownLine {
+				endLine()
 			}
 		}
 	}
