@@ -335,6 +335,7 @@ func TestCompletePathKeepsTypedDirectory(t *testing.T) {
 		"./fi":          "./file.txt",
 		"sub/fi":        "sub/file.txt",
 		"./sub/../fi":   "./sub/../file.txt",
+		"sub/":          "sub/file.txt",
 		"sub//":         "sub//file.txt",
 		"@./fi":         "",
 		"./does-not-ex": "",

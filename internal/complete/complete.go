@@ -283,10 +283,7 @@ func completePath(prefix, orig string) []core.KeyVal[string] {
 	}
 
 	// Parse the path's base to know what to filter on.
-	var base string
-	if path != "" && !strings.HasSuffix(path, string(os.PathSeparator)) {
-		base = filepath.Base(path)
-	}
+	base := typedBase(path)
 
 	typedDir := orig[:len(orig)-len(typedBase(orig))]
 	var out []core.KeyVal[string]
