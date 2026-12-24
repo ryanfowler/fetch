@@ -799,6 +799,7 @@ func getHTTP3Transport(res *resolver.Resolver, tlsConfig *tls.Config, connectTim
 					TLSStart:        tlsStart,
 					TLSDone:         tlsDone,
 					TLSDuration:     tlsDone.Sub(tlsStart),
+					QUIC:            true,
 				},
 			}, nil
 		}, func(result quicResult) {

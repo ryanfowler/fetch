@@ -42,6 +42,9 @@ type DialTiming struct {
 	DNSDuration     time.Duration
 	ConnectDuration time.Duration
 	TLSDuration     time.Duration
+	// QUIC reports a QUIC connection. Its connection time includes the TLS
+	// handshake, but the connection time of TCP does not.
+	QUIC bool
 }
 
 // DialTimingRecorder is an optional low-overhead event sink. Implementations

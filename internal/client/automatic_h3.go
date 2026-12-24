@@ -1126,6 +1126,7 @@ func (t *automaticHTTP3Transport) dialH3(ctx context.Context, origin *url.URL, c
 				TLSStart:        tlsStart,
 				TLSDone:         tlsDone,
 				TLSDuration:     tlsDone.Sub(tlsStart),
+				QUIC:            true,
 			},
 		}, nil
 	}, func(loser result) {
