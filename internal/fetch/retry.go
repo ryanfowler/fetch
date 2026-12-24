@@ -477,7 +477,7 @@ func doOnce(r *Request, c *client.Client, req *http.Request, replayer *replayabl
 		}
 		_ = resp.Body.Close()
 
-		req2 := challengedReq.Clone(challengedReq.Context())
+		req2 := client.CloneForReplay(challengedReq)
 		req2.Body = requestBody
 		if replayer != nil {
 			req2.GetBody = replayer.open

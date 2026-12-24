@@ -81,6 +81,7 @@ const (
 	ctxRedirectValidatorKey ctxRedirectCallbackKeyType = 6
 	ctxCredentialHeadersKey ctxRedirectCallbackKeyType = 7
 	ctxRedirectSecurityKey  ctxRedirectCallbackKeyType = 8
+	ctxCallerCookiesKey     ctxRedirectCallbackKeyType = 9
 )
 
 // WithRedirectCallback returns a context with a redirect callback.
@@ -448,6 +449,7 @@ func NewClient(cfg ClientConfig) *Client {
 		// Host, or headers. Recompute the effective boundary from the immutable
 		// state captured before those hooks and enforce it as the last step.
 		finalizeRedirectCredentialPolicy(req, security)
+		rememberCallerCookies(req)
 		if cfg.ClientCert != nil {
 			if err := rejectClientCertificateCrossOriginRedirect(req, via); err != nil {
 				return err
@@ -1680,6 +1682,30 @@ func withOriginCookies(req *http.Request, jar http.CookieJar) *http.Request {
 	return req.WithContext(context.WithValue(req.Context(), ctxOriginCookiesKey, cookies))
 }
 
+// rememberCallerCookies records the Cookie header values of req before
+// net/http adds the jar cookies. CloneForReplay restores them.
+func rememberCallerCookies(req *http.Request) {
+	values := slices.Clone(req.Header.Values("Cookie"))
+	*req = *req.WithContext(context.WithValue(req.Context(), ctxCallerCookiesKey, values))
+}
+
+// CloneForReplay returns a clone of req that is safe to pass to Client.Do.
+// Use it for a request that a client already sent, such as Response.Request.
+// The clone does not contain the jar cookies of the earlier exchange. Client.Do
+// adds the current jar cookies. The caller must replace a consumed body.
+func CloneForReplay(req *http.Request) *http.Request {
+	clone := req.Clone(req.Context())
+	values, ok := req.Context().Value(ctxCallerCookiesKey).([]string)
+	if !ok {
+		return clone
+	}
+	clone.Header.Del("Cookie")
+	if len(values) > 0 {
+		clone.Header["Cookie"] = slices.Clone(values)
+	}
+	return clone
+}
+
 func cookieRequestURL(req *http.Request) *url.URL {
 	if req == nil || req.URL == nil || req.Host == "" {
 		if req == nil {
@@ -2171,6 +2197,11 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	// origin boundary captured above. This also protects against an observer
 	// changing the initial URL before the first request is sent.
 	finalizeRedirectCredentialPolicy(req, initialSecurity)
+	// net/http adds the jar cookies to the header map of the request that it
+	// sends. Give it a private map, so that the caller can send req again
+	// without the jar cookies of this exchange.
+	req.Header = req.Header.Clone()
+	rememberCallerCookies(req)
 	resp, err := c.c.Do(req)
 	if err != nil {
 		return nil, err
