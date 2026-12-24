@@ -126,3 +126,23 @@ func collectStreamEvents(t *testing.T, input string) []event {
 	}
 	return events
 }
+
+func TestStreamEventsEmptyData(t *testing.T) {
+	got := collectStreamEvents(t, "event: done\ndata:\n\nevent: none\n\ndata\n\ndata\ndata\n\n")
+	want := []event{
+		{Type: "done"},
+		{Type: "message"},
+		{Type: "message", Data: "\n"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("streamEvents() = %#v, want %#v", got, want)
+	}
+
+	p := core.TestPrinter(false)
+	if err := FormatEventStream(strings.NewReader("event: done\ndata:\n\ndata: 1\n\n"), p); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(p.Bytes()), "[done]\n\n[message]\n1\n"; got != want {
+		t.Fatalf("FormatEventStream() = %q, want %q", got, want)
+	}
+}
