@@ -2,7 +2,6 @@ package ws
 
 import (
 	"context"
-	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -614,7 +613,7 @@ func (im *interactiveMode) writeBinaryLocked(arrow string, n int) {
 }
 
 func (im *interactiveMode) formatMessage(data []byte) string {
-	if shouldFormat(im.cfg.Format) && jsontext.Value(data).IsValid() {
+	if shouldFormat(im.cfg.Format) {
 		p := core.TestPrinter(false)
 		if format.FormatJSONLine(data, p) == nil {
 			_ = p.Flush()

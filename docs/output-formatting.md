@@ -70,6 +70,7 @@ Features:
 
 - Pretty-printing with proper indentation
 - Syntax highlighting for keys, strings, numbers, booleans, null
+- Duplicate object names are kept in their original order, also in event streams and NDJSON
 
 ```sh
 fetch example.com/api/users
@@ -306,7 +307,6 @@ Features:
 
 - Streaming output line by line
 - Each line formatted as JSON
-- Duplicate object names are kept in their original order
 - LF and CRLF line endings are supported
 - Individual records are limited to 16 MiB
 
