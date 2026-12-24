@@ -81,6 +81,10 @@ func Sign(req *http.Request, cfg Config, now time.Time) error {
 	}
 	setHeaderInsensitive(req, headerContentSha256, payload)
 
+	// The server verifies the Host value that it receives, so send exactly
+	// the value that is signed. The request URL stays unchanged.
+	req.Host = signedHost(req)
+
 	// Build the signature.
 	signedHeaders := getSignedHeaders(req)
 	canonicalRequest := buildCanonicalRequest(req, signedHeaders, payload, cfg.Service)
@@ -243,12 +247,7 @@ func getSignedHeaders(req *http.Request) []core.KeyVal[string] {
 	out := make([]core.KeyVal[string], 0, len(req.Header)+1)
 
 	// Host header is required to be signed.
-	host := req.URL.Host
-	if req.Host != "" {
-		host = req.Host
-	}
-	host = sanitizeHostForHeader(host, req.URL.Scheme)
-	if host != "" {
+	if host := signedHost(req); host != "" {
 		out = append(out, core.KeyVal[string]{Key: "host", Val: host})
 	}
 
@@ -290,6 +289,15 @@ func getSignedHeaders(req *http.Request) []core.KeyVal[string] {
 		return strings.Compare(a.Key, b.Key)
 	})
 	return out
+}
+
+// signedHost returns the Host value to sign, without a default port.
+func signedHost(req *http.Request) string {
+	host := req.URL.Host
+	if req.Host != "" {
+		host = req.Host
+	}
+	return sanitizeHostForHeader(host, req.URL.Scheme)
 }
 
 func sanitizeHostForHeader(host, scheme string) string {
@@ -376,7 +384,7 @@ func buildCanonicalRequest(req *http.Request, headers []core.KeyVal[string], pay
 	buf.WriteString(req.Method)
 	buf.WriteByte('\n')
 
-	writeCanonicalURIPath(&buf, req.URL, service != "s3")
+	writeCanonicalURIPath(&buf, req.URL, service)
 	buf.WriteByte('\n')
 
 	buf.WriteString(canonicalQuery(req.URL))
@@ -483,12 +491,17 @@ func awsPercentEncode(value []byte) string {
 	return out.String()
 }
 
-func writeCanonicalURIPath(buf *bytes.Buffer, u *url.URL, doubleEncode bool) {
+// writeCanonicalURIPath writes the path of u as service expects to verify it.
+// S3 object keys can contain empty and dot segments, so S3 uses the path as
+// it is. Other services normalize the path and encode it a second time.
+func writeCanonicalURIPath(buf *bytes.Buffer, u *url.URL, service string) {
 	path := u.EscapedPath()
-	if path == "" {
-		path = "/"
-	} else if !strings.HasPrefix(path, "/") {
+	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
+	}
+	doubleEncode := !isS3Service(service)
+	if doubleEncode {
+		path = normalizePath(path)
 	}
 
 	for i := 0; i < len(path); i++ {
@@ -511,6 +524,41 @@ func writeCanonicalURIPath(buf *bytes.Buffer, u *url.URL, doubleEncode bool) {
 		buf.WriteByte('%')
 		encodeHexUpper(buf, b)
 	}
+}
+
+// isS3Service reports whether service is a signing name of the S3 API.
+func isS3Service(service string) bool {
+	switch service {
+	case "s3", "s3express", "s3-object-lambda", "s3-outposts":
+		return true
+	default:
+		return false
+	}
+}
+
+// normalizePath removes empty and dot segments from an escaped absolute path.
+// Like the AWS SDKs, it keeps a final slash only when path ends with one.
+func normalizePath(path string) string {
+	var segments []string
+	for segment := range strings.SplitSeq(path, "/") {
+		switch segment {
+		case "", ".":
+		case "..":
+			if len(segments) > 0 {
+				segments = segments[:len(segments)-1]
+			}
+		default:
+			segments = append(segments, segment)
+		}
+	}
+	if len(segments) == 0 {
+		return "/"
+	}
+	normalized := "/" + strings.Join(segments, "/")
+	if strings.HasSuffix(path, "/") {
+		normalized += "/"
+	}
+	return normalized
 }
 
 func buildStringToSign(datetime string, region, service string, req []byte) []byte {

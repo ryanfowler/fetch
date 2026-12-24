@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"encoding/hex"
 	"net/http"
 	"net/url"
 	"strings"
@@ -262,6 +263,48 @@ func TestBuildCanonicalRequestEncodesPathForService(t *testing.T) {
 			service: "execute-api",
 			want:    "/caf%25C3%25A9/%25E6%2597%25A5%25E6%259C%25AC",
 		},
+		{
+			name:    "s3 empty and dot segments",
+			url:     "https://example.com/a//b/../c/./",
+			service: "s3",
+			want:    "/a//b/../c/./",
+		},
+		{
+			name:    "s3 express escaped space and empty segment",
+			url:     "https://example.com/a//space%20here",
+			service: "s3express",
+			want:    "/a//space%20here",
+		},
+		{
+			name:    "non-s3 empty and dot segments",
+			url:     "https://example.com/a//b/../space%20here/./",
+			service: "execute-api",
+			want:    "/a/space%2520here/",
+		},
+		{
+			name:    "non-s3 dot segments above the root",
+			url:     "https://example.com/../../a",
+			service: "execute-api",
+			want:    "/a",
+		},
+		{
+			name:    "non-s3 dots inside a segment",
+			url:     "https://example.com/.a/b../...",
+			service: "execute-api",
+			want:    "/.a/b../...",
+		},
+		{
+			name:    "non-s3 escaped dot segment",
+			url:     "https://example.com/a/%2E%2E/b",
+			service: "execute-api",
+			want:    "/a/%252E%252E/b",
+		},
+		{
+			name:    "non-s3 empty path",
+			url:     "https://example.com",
+			service: "execute-api",
+			want:    "/",
+		},
 	}
 
 	for _, test := range tests {
@@ -274,6 +317,64 @@ func TestBuildCanonicalRequestEncodesPathForService(t *testing.T) {
 				t.Fatalf("unexpected canonical path: got %q, want %q", lines[1], test.want)
 			}
 		})
+	}
+}
+
+// TestAWSTestSuiteVectors checks signatures from the AWS Signature Version 4
+// test suite. The suite signs only the Host and X-Amz-Date headers, so the
+// test uses the signing steps and not Sign, which adds a payload hash header.
+func TestAWSTestSuiteVectors(t *testing.T) {
+	const (
+		datetime = "20150830T123600Z"
+		vanilla  = "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+	)
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{name: "get-vanilla", path: "/", want: vanilla},
+		{name: "get-relative", path: "/example/..", want: vanilla},
+		{name: "get-slash", path: "//", want: vanilla},
+		{name: "get-slash-dot-slash", path: "/./", want: vanilla},
+		{
+			name: "get-vanilla-query-order-key-case",
+			path: "/?Param2=value2&Param1=value1",
+			want: "b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500",
+		},
+	}
+	key := createSigningKey(datetime[:8], "us-east-1", "service", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY")
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			req, err := http.NewRequest("GET", "https://example.amazonaws.com"+test.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("X-Amz-Date", datetime)
+			canonical := buildCanonicalRequest(req, getSignedHeaders(req), emptySha256, "service")
+			toSign := buildStringToSign(datetime, "us-east-1", "service", canonical)
+			if got := hex.EncodeToString(hmacSha256(key, toSign)); got != test.want {
+				t.Fatalf("signature = %s, want %s; canonical request:\n%s", got, test.want, canonical)
+			}
+		})
+	}
+}
+
+func TestSignSendsTheSignedHost(t *testing.T) {
+	cfg := Config{AccessKey: "AKID", SecretKey: "secret", Region: "us-east-1", Service: "execute-api"}
+	const rawURL = "https://example.com:443/a//b/../c"
+	req, err := http.NewRequest("GET", rawURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Sign(req, cfg, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if req.Host != "example.com" {
+		t.Fatalf("Host = %q, want the signed value example.com", req.Host)
+	}
+	if got := req.URL.String(); got != rawURL {
+		t.Fatalf("URL = %q, want it unchanged", got)
 	}
 }
 
