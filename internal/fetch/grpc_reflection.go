@@ -1025,6 +1025,10 @@ func grpcStatusFromResponse(resp *http.Response) *fetchgrpc.Status {
 	return fetchgrpc.ParseStatus(grpcStatus, grpcMessage)
 }
 
+func hasGRPCStatus(resp *http.Response) bool {
+	return resp.Trailer.Get("Grpc-Status") != "" || resp.Header.Get("Grpc-Status") != ""
+}
+
 // isReflectionUnimplemented reports whether the server does not implement the
 // reflection service. Most servers reject the call with a gRPC status, and
 // some send an ErrorResponse message.

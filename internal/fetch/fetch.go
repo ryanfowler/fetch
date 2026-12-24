@@ -630,7 +630,7 @@ func processResponse(ctx context.Context, r *Request, c *client.Client, resp *ht
 			p.Flush()
 		}
 		if r.GRPC {
-			exitCode = checkGRPCStatus(r, resp, exitCode)
+			exitCode = checkGRPCStatus(r, resp, exitCode, responseStream.AtEOF())
 		}
 		return exitCode, nil
 	}
@@ -667,7 +667,7 @@ func processResponse(ctx context.Context, r *Request, c *client.Client, resp *ht
 
 	// Check gRPC trailer status after the body has been fully consumed.
 	if r.GRPC {
-		exitCode = checkGRPCStatus(r, resp, exitCode)
+		exitCode = checkGRPCStatus(r, resp, exitCode, responseStream.AtEOF())
 	}
 
 	return exitCode, nil
