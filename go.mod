@@ -13,7 +13,7 @@ require (
 	github.com/quic-go/webtransport-go v0.14.0
 	github.com/ryanfowler/readability v0.1.1
 	github.com/tinylib/msgp v1.6.5
-	github.com/yuin/goldmark/v2 v2.2.0
+	github.com/yuin/goldmark/v2 v2.2.1
 	golang.org/x/crypto v0.62.0
 	golang.org/x/image v0.49.0
 	golang.org/x/net v0.65.0
