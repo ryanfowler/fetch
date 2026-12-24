@@ -12,6 +12,7 @@ omits `Content-Length`.
 | WebSocket message                        | 16 MiB                                    |
 | WebSocket piped text line                | 16 MiB                                    |
 | WebSocket interactive entry              | 16 MiB                                    |
+| WebSocket interactive send queue         | 16 MiB                                    |
 | Streaming SSE/NDJSON record              | 16 MiB                                    |
 | Composite curl/protocol materialization  | 16 MiB                                    |
 | gRPC encoded and decompressed message    | 64 MiB                                    |
