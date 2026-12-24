@@ -107,3 +107,18 @@ func TestRenderQuotesFrontmatterValues(t *testing.T) {
 		t.Fatalf("URL was not JSON-quoted: %q", got)
 	}
 }
+
+func TestRenderKeepsBlockStructure(t *testing.T) {
+	filler := strings.Repeat("<p>This is a long paragraph of article text, with commas, so that the extractor keeps it.</p>", 8)
+	source := "<html><body><article>" + filler +
+		"<dl><dt>foo(x)</dt><dd><p>First para.</p><p>Second para.</p><pre>line1<br>  line2</pre></dd></dl>" +
+		"<h2>Foo<br>Bar</h2><p>12 Main St <br> Springfield</p></article></body></html>"
+	got, err := Render([]byte(source), "text/html", "https://example.com/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "\n\nfoo(x)\n\nFirst para.\n\nSecond para.\n\n```\nline1\n  line2\n```\n\n## Foo Bar\n\n12 Main St  \nSpringfield\n"
+	if !strings.HasSuffix(string(got), want) {
+		t.Fatalf("Render() = %q, want suffix %q", got, want)
+	}
+}

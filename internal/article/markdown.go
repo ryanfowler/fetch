@@ -21,6 +21,9 @@ const (
 	// Markdown can grow when text is escaped. Keep that growth bounded even
 	// though article input is bounded separately by the extraction pipeline.
 	maxMarkdownBytes = int(core.MaxArticleBodyBytes) * 2
+
+	// hardBreak is the Markdown for a <br>.
+	hardBreak = "  \n"
 )
 
 var (
@@ -44,7 +47,7 @@ func Convert(root *html.Node) (string, error) {
 	r := renderer{active: make(map[*html.Node]bool)}
 	var blocks []string
 	var err error
-	if root.Type == html.ElementNode && isBlockNode(root) {
+	if root.Type == html.ElementNode && (isBlockNode(root) || isBlockContainer(root)) {
 		var value string
 		value, err = r.block(root)
 		if value != "" {
@@ -195,13 +198,13 @@ func (r *renderer) block(node *html.Node) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		value = strings.TrimSpace(value)
+		value = singleLine(value)
 		if value == "" {
 			return "", nil
 		}
 		result := strings.Repeat("#", headingLevel(tag)) + " " + value
 		return result, r.check(result)
-	case tag == "p" || tag == "figcaption" || tag == "summary" || tag == "dt" || tag == "dd":
+	case !hasBlockChild(node) && (tag == "p" || tag == "figcaption" || tag == "summary" || tag == "dt" || tag == "dd"):
 		value, err := r.inlineChildren(node)
 		if err != nil {
 			return "", err
@@ -249,17 +252,27 @@ func (r *renderer) container(node *html.Node) (string, error) {
 	return joinBlocks(children)
 }
 
+// inlineChildren renders the children of node on one logical line. Block
+// children, such as paragraphs in a table cell, are separated by a space.
 func (r *renderer) inlineChildren(node *html.Node) (string, error) {
 	if node == nil {
 		return "", nil
 	}
 	var out strings.Builder
 	seenChildren := make(map[*html.Node]bool)
+	afterBlock := false
 	for child := node.FirstChild; child != nil && !seenChildren[child]; child = child.NextSibling {
 		seenChildren[child] = true
 		if isOmitted(child) {
 			continue
 		}
+		block := isBlockNode(child) || isBlockContainer(child)
+		if (block || afterBlock) && out.Len() > 0 {
+			if err := appendInlineBounded(&out, " "); err != nil {
+				return "", err
+			}
+		}
+		afterBlock = block
 		value, err := r.inline(child)
 		if err != nil {
 			return "", err
@@ -290,12 +303,16 @@ func (r *renderer) inline(node *html.Node) (string, error) {
 	defer r.leave(node)
 
 	tag := nodeTag(node)
-	if !isInlineTag(tag) && hasBlockChild(node) {
-		blocks, err := r.blocksChildren(node)
+	if tag == "code" || tag == "pre" {
+		value, err := r.rawText(node)
 		if err != nil {
 			return "", err
 		}
-		return joinBlocks(blocks)
+		if tag == "pre" {
+			value = strings.Trim(value, "\r\n")
+		}
+		result := inlineCode(value)
+		return result, r.check(result)
 	}
 	children, err := r.inlineChildren(node)
 	if err != nil {
@@ -308,12 +325,6 @@ func (r *renderer) inline(node *html.Node) (string, error) {
 		return r.wrap(children, "*", "*")
 	case "del", "s", "strike":
 		return r.wrap(children, "~~", "~~")
-	case "code":
-		value, err := r.rawText(node)
-		if err != nil {
-			return "", err
-		}
-		return inlineCode(value), nil
 	case "a":
 		href := attr(node, "href")
 		if href == "" {
@@ -340,7 +351,7 @@ func (r *renderer) inline(node *html.Node) (string, error) {
 		result += ")"
 		return result, r.check(result)
 	case "br":
-		return "  \n", nil
+		return hardBreak, nil
 	case "wbr":
 		return "", nil
 	case "input", "button", "select", "option", "textarea", "canvas", "svg":
@@ -438,7 +449,7 @@ func (r *renderer) listItemParts(node *html.Node) ([]listPart, error) {
 			}
 			continue
 		}
-		if isBlockNode(child) {
+		if isBlockNode(child) || isBlockContainer(child) {
 			if err := flush(); err != nil {
 				return nil, err
 			}
@@ -688,7 +699,10 @@ func appendBounded(out *strings.Builder, value string) error {
 func appendInlineBounded(out *strings.Builder, value string) error {
 	if out.Len() > 0 {
 		previous := out.String()
-		if strings.HasSuffix(previous, " ") || strings.HasSuffix(previous, "\n") {
+		if strings.HasSuffix(previous, " ") && strings.HasPrefix(value, hardBreak) {
+			// The previous space is the first space of the hard break.
+			value = value[1:]
+		} else if strings.HasSuffix(previous, " ") || strings.HasSuffix(previous, "\n") {
 			value = strings.TrimLeftFunc(value, unicode.IsSpace)
 		}
 	}
@@ -1053,6 +1067,12 @@ func (r *renderer) rawText(node *html.Node) (string, error) {
 		if current.node.Type != html.ElementNode && current.node.Type != html.DocumentNode {
 			continue
 		}
+		if nodeTag(current.node) == "br" {
+			if err := appendBounded(&out, "\n"); err != nil {
+				return "", err
+			}
+			continue
+		}
 		active[current.node] = true
 		stack = append(stack, frame{node: current.node, depth: current.depth, exit: true})
 		var children []*html.Node
@@ -1125,10 +1145,14 @@ func tableRows(table *html.Node) [][]*html.Node {
 	return rows
 }
 
+// singleLine replaces the hard breaks in inline Markdown with spaces, for a
+// heading or a table cell, which end at a newline.
+func singleLine(value string) string {
+	return strings.TrimSpace(strings.ReplaceAll(value, hardBreak, " "))
+}
+
 func tableCell(value string) string {
-	value = strings.ReplaceAll(value, "\r", " ")
-	value = strings.ReplaceAll(value, "\n", " ")
-	value = strings.TrimSpace(value)
+	value = singleLine(value)
 	var out strings.Builder
 	backslashes := 0
 	for _, ch := range value {

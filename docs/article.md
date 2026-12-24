@@ -17,6 +17,13 @@ The decoded article body is limited to 16 MiB. The limit applies when the
 `Content-Length` header is missing as well. A response over the limit fails
 without an unbounded allocation.
 
+## Markdown output
+
+Paragraphs, lists, and code blocks in a definition list or a figure caption
+stay separate blocks. A Markdown heading and a Markdown table cell can hold only
+one line, so `fetch` puts a space between their blocks and in place of `<br>`.
+Preformatted text in a heading, a link, or a table cell becomes a code span.
+
 ## Markdown responses
 
 `text/markdown` and `text/x-markdown` responses pass through unchanged except
