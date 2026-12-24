@@ -106,6 +106,37 @@ func TestWebTransportAWSMethodSigningUsesCONNECT(t *testing.T) {
 	}
 }
 
+func TestWebTransportURLUsesSignedHost(t *testing.T) {
+	for _, tt := range []struct{ name, url, want string }{
+		{"no port", "https://example.com/path?a=1", "https://example.com/path?a=1"},
+		{"default port", "https://example.com:443/path?a=1", "https://example.com/path?a=1"},
+		{"other port", "https://example.com:8443/path", "https://example.com:8443/path"},
+		{"IPv6 default port", "https://[2001:db8::1]:443/path", "https://[2001:db8::1]/path"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodConnect, tt.url, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := webTransportURL(req); got != tt.url {
+				t.Errorf("URL without a signature = %q, want %q", got, tt.url)
+			}
+			r := &Request{AWSSigv4: &aws.Config{
+				AccessKey: "AKIDEXAMPLE",
+				SecretKey: "secret",
+				Region:    "us-east-1",
+				Service:   "execute-api",
+			}}
+			if err := signAWSRequest(r, req); err != nil {
+				t.Fatal(err)
+			}
+			if got := webTransportURL(req); got != tt.want {
+				t.Errorf("URL with a signature = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestWebTransportDryRunMetadataUsesCONNECT(t *testing.T) {
 	req, err := http.NewRequest(http.MethodGet, "https://example.com/path", nil)
 	if err != nil {

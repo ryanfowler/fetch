@@ -282,6 +282,18 @@ func TestBuildCanonicalRequestEncodesPathForService(t *testing.T) {
 			want:    "/a/space%2520here/",
 		},
 		{
+			name:    "non-s3 dot at the end",
+			url:     "https://example.com/a/b/.",
+			service: "execute-api",
+			want:    "/a/b",
+		},
+		{
+			name:    "non-s3 two dots at the end",
+			url:     "https://example.com/a/b/..",
+			service: "execute-api",
+			want:    "/a",
+		},
+		{
 			name:    "non-s3 dot segments above the root",
 			url:     "https://example.com/../../a",
 			service: "execute-api",
