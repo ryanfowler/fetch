@@ -17,12 +17,15 @@ func TestDoEncodedBodyWithoutContent(t *testing.T) {
 		name     string
 		encoding string
 		body     []byte
+		want     string
 		wantErr  bool
 	}{
 		{name: "empty gzip", encoding: "gzip"},
 		{name: "empty br", encoding: "br"},
 		{name: "empty zstd", encoding: "zstd"},
 		{name: "empty stacked", encoding: "gzip, br, gzip"},
+		{name: "gzip with content", encoding: "gzip", body: gzipped, want: "payload"},
+		{name: "br with content", encoding: "br", body: brotli, want: "this is Brotli encoded data"},
 		{name: "truncated gzip header", encoding: "gzip", body: gzipped[:5], wantErr: true},
 		{name: "truncated gzip data", encoding: "gzip", body: gzipped[:15], wantErr: true},
 		{name: "first byte of br", encoding: "br", body: brotli[:1], wantErr: true},
@@ -49,8 +52,8 @@ func TestDoEncodedBodyWithoutContent(t *testing.T) {
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("error = %v, want error %t", err, tt.wantErr)
 			}
-			if !tt.wantErr && len(data) != 0 {
-				t.Fatalf("body = %q, want empty", data)
+			if !tt.wantErr && string(data) != tt.want {
+				t.Fatalf("body = %q, want %q", data, tt.want)
 			}
 			if !body.closed {
 				t.Fatal("response body was not closed")
