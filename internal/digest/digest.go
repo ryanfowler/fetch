@@ -48,7 +48,8 @@ func ParseChallenge(header string) (*Challenge, error) {
 		Algorithm: params["algorithm"],
 		Stale:     params["stale"],
 	}
-	if chal.Realm == "" || chal.Nonce == "" {
+	// An empty realm is valid, but the parameter is necessary.
+	if _, ok := params["realm"]; !ok || chal.Nonce == "" {
 		return nil, fmt.Errorf("missing required digest challenge parameter")
 	}
 	if _, ok := params["qop"]; ok && chal.QOP == "" {
