@@ -45,6 +45,14 @@ When `--image external` is selected, these additional formats are supported if y
 - **BMP** - `.bmp`
 - **And many more...**
 
+### Images That Cannot Be Rendered
+
+If `fetch` cannot render an image, it prints a warning with the reason. It then
+handles the body as an ordinary response: text is shown, and binary data gives
+the binary data warning. The exit code still depends on the HTTP status.
+
+SVG is text, so `fetch` formats it as XML instead of drawing it.
+
 ## Terminal Protocols
 
 `fetch` automatically detects your terminal and uses the best available image protocol.
@@ -198,7 +206,7 @@ fetch --image off example.com/image.jpg
 
 ### Image Dimensions Too Large
 
-`fetch` limits images to 8192x8192 pixels maximum to prevent memory issues. Larger images will fail to decode with a "dimensions are too large" error.
+`fetch` limits images to 8192x8192 pixels maximum to prevent memory issues. `fetch` does not render larger images and shows a "dimensions are too large" warning.
 
 ## GIF Safety
 
