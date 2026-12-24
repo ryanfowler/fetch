@@ -50,7 +50,7 @@ func TestRecorderWritesBoundedHAR(t *testing.T) {
 	if _, err := capture.Write([]byte{0xff, 0xfe, 0xfd}); err != nil {
 		t.Fatal(err)
 	}
-	if err := recorder.Finalize(resp, capture, Timings{DNS: time.Millisecond, Connect: 2 * time.Millisecond, TLS: 3 * time.Millisecond, Wait: 4 * time.Millisecond, Receive: 5 * time.Millisecond, TransferSize: 3, TransferKnown: true, DNSKnown: true, ConnectKnown: true, TLSKnown: true, WaitKnown: true, ReceiveKnown: true}); err != nil {
+	if err := recorder.Finalize(resp, capture, Timings{DNS: time.Millisecond, Connect: 6 * time.Millisecond, TLS: 3 * time.Millisecond, Wait: 4 * time.Millisecond, Receive: 5 * time.Millisecond, TransferSize: 3, TransferKnown: true, DNSKnown: true, ConnectKnown: true, TLSKnown: true, WaitKnown: true, ReceiveKnown: true}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -70,6 +70,7 @@ func TestRecorderWritesBoundedHAR(t *testing.T) {
 				Response struct {
 					Content Content `json:"content"`
 				} `json:"response"`
+				Time    float64    `json:"time"`
 				Timings TimingsHAR `json:"timings"`
 			} `json:"entries"`
 		} `json:"log"`
@@ -103,8 +104,12 @@ func TestRecorderWritesBoundedHAR(t *testing.T) {
 	if entry.Response.Content.Text != want || entry.Response.Content.Encoding != "base64" {
 		t.Fatalf("response content = %+v, want base64 %q", entry.Response.Content, want)
 	}
-	if entry.Timings.DNS != 1 || entry.Timings.Receive != 5 {
+	if entry.Timings.DNS != 1 || entry.Timings.Connect != 6 || entry.Timings.SSL != 3 || entry.Timings.Receive != 5 {
 		t.Fatalf("timings = %+v", entry.Timings)
+	}
+	// The TLS time is a part of the connection time.
+	if entry.Time != 1+6+4+5 {
+		t.Fatalf("time = %v, want the sum of %+v", entry.Time, entry.Timings)
 	}
 }
 
@@ -199,7 +204,11 @@ func TestTimingsAreValidHAR(t *testing.T) {
 	resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
 	capture := &ResponseCapture{body: newBodyCapture(1)}
 
-	got := buildEntry(resp, capture, Timings{}).Timings
+	entry := buildEntry(resp, capture, Timings{})
+	if entry.Time != 0 {
+		t.Errorf("time without measurements = %v, want 0", entry.Time)
+	}
+	got := entry.Timings
 	want := TimingsHAR{Blocked: -1, DNS: -1, Connect: -1, SSL: -1, Comment: waitUnknownComment}
 	if got != want {
 		t.Errorf("timings without measurements = %+v, want %+v", got, want)

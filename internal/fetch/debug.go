@@ -70,6 +70,19 @@ type connTimings struct {
 	remoteIP  string
 }
 
+// connectDur returns the time from the start of the connection to the end of
+// its setup, with TLS. It uses the end times, because the QUIC connection time
+// already includes the TLS handshake and the TCP connection time does not.
+func (t connTimings) connectDur() time.Duration {
+	if t.tlsStart.IsZero() {
+		return t.tcpDur
+	}
+	if t.tcpStart.IsZero() {
+		return t.tlsDur
+	}
+	return max(t.tcpDur, t.tlsStart.Add(t.tlsDur).Sub(t.tcpStart))
+}
+
 // printEvent serializes a complete debug event. Printer is intentionally a
 // buffered, stateful type and cannot be written by concurrent trace hooks.
 func (m *connectionMetrics) printEvent(p *core.Printer, fn func()) {
