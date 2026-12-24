@@ -87,7 +87,7 @@ func TestRecordAltSvcUsesStaticResolveEntry(t *testing.T) {
 		},
 	})
 	transport := &automaticHTTP3Transport{resolver: res, cache: newAutomaticH3Cache()}
-	transport.recordAltSvc(context.Background(), origin, `h3=":8443"; ma=60`)
+	transport.recordAltSvc(context.Background(), origin, nil, `h3=":8443"; ma=60`)
 
 	values := transport.cache.get(automaticH3CacheKey(origin, res), time.Now())
 	if len(values) != 1 || values[0].port != 8443 || len(values[0].addresses) != 1 || values[0].addresses[0].IP.String() != "192.0.2.10" {

@@ -291,7 +291,13 @@ identity. Each origin keeps at most four candidates, the cache keeps at most
 1,024 shards, and entries expire after at most seven days. DNS TTL, DoH `Age`,
 and `Alt-Svc` `ma` values provide shorter expiry when available. Cache files
 are hashed, locked, symlink-safe, and updated atomically. Cache failures do not
-block a request.
+block a request. Before it exits, `fetch` waits at most 50 ms for the address of
+a new alternative. If the lookup takes longer, `fetch` does not save the
+alternative.
+
+If no connection succeeds, `fetch` reports the TCP or TLS error, not an error
+from optional HTTP/3 discovery. It still reports a failure of authenticated DNS
+discovery.
 
 ## TLS Configuration
 

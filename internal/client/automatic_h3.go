@@ -29,6 +29,9 @@ const (
 	automaticH3OriginLimit        = 1024
 	automaticTransportOriginLimit = 64
 	cachedH3Grace                 = 20 * time.Millisecond
+	// altSvcCloseWait bounds how long Close waits for Alt-Svc updates that
+	// still resolve an address.
+	altSvcCloseWait = 50 * time.Millisecond
 )
 
 // automaticHTTP3Transport starts TCP setup and HTTPS-record discovery
@@ -52,6 +55,7 @@ type automaticHTTP3Transport struct {
 	h3TransportStates     map[automaticH3RoundTripper]*automaticH3TransportState
 	transportLastUsed     map[string]time.Time
 	altSvcSlots           chan struct{}
+	altSvcClose           sync.Once
 }
 
 type automaticH3RoundTripper interface {
@@ -174,6 +178,7 @@ func (t *automaticHTTP3Transport) Close() error {
 			firstErr = err
 		}
 	}
+	t.altSvcClose.Do(t.waitAltSvc)
 	if t.persistent != nil {
 		t.persistent.close()
 	}
@@ -561,6 +566,7 @@ func (t *automaticHTTP3Transport) RoundTrip(req *http.Request) (*http.Response, 
 
 type preparedAutomaticConnection struct {
 	tcp           net.Conn
+	tcpAddrs      []net.IPAddr // resolved addresses of the origin
 	h3            *quic.Conn
 	packet        net.PacketConn
 	candidate     automaticH3Candidate
@@ -782,6 +788,7 @@ func (t *automaticHTTP3Transport) prepare(ctx context.Context, origin *url.URL, 
 		pending++ // HTTPS/SVCB discovery.
 	}
 	var lastErr error
+	var tcpErr error
 	var tcpPending automaticPrepareResult
 	var haveTCP bool
 	// The race no longer owns a TCP result that this loop has taken from
@@ -833,7 +840,7 @@ func (t *automaticHTTP3Transport) prepare(ctx context.Context, origin *url.URL, 
 						if dialErr != nil {
 							return preparedAutomaticConnection{}, dialErr
 						}
-						return preparedAutomaticConnection{tcp: conn, echCandidates: cloneServiceCandidates(discoveredECH)}, nil
+						return preparedAutomaticConnection{tcp: conn, tcpAddrs: got.tcpAddrs, echCandidates: cloneServiceCandidates(discoveredECH)}, nil
 					}
 					if t.ech == core.ECHOn {
 						got.cleanup.close()
@@ -841,7 +848,7 @@ func (t *automaticHTTP3Transport) prepare(ctx context.Context, origin *url.URL, 
 					}
 					selectTiming(got.timing)
 					race.selectResult(got)
-					return preparedAutomaticConnection{tcp: got.tcp}, nil
+					return preparedAutomaticConnection{tcp: got.tcp, tcpAddrs: got.tcpAddrs}, nil
 				}
 				if got.err == nil && got.tcp != nil && echEnabled && !discoveryDone {
 					// Keep the speculative connection until HTTPS discovery
@@ -860,9 +867,9 @@ func (t *automaticHTTP3Transport) prepare(ctx context.Context, origin *url.URL, 
 				if got.err == nil && got.tcp != nil {
 					selectTiming(got.timing)
 					race.selectResult(got)
-					return preparedAutomaticConnection{tcp: got.tcp}, nil
+					return preparedAutomaticConnection{tcp: got.tcp, tcpAddrs: got.tcpAddrs}, nil
 				}
-				lastErr = got.err
+				tcpErr = got.err
 			case "h3":
 				if t.ech == core.ECHOn {
 					got.cleanup.close()
@@ -902,7 +909,7 @@ func (t *automaticHTTP3Transport) prepare(ctx context.Context, origin *url.URL, 
 						}
 						selectTiming(tcpPending.timing)
 						race.selectResult(tcpPending)
-						return preparedAutomaticConnection{tcp: tcpPending.tcp}, nil
+						return preparedAutomaticConnection{tcp: tcpPending.tcp, tcpAddrs: tcpPending.tcpAddrs}, nil
 					}
 					releaseCached()
 					continue
@@ -914,7 +921,7 @@ func (t *automaticHTTP3Transport) prepare(ctx context.Context, origin *url.URL, 
 						if dialErr != nil {
 							return preparedAutomaticConnection{}, dialErr
 						}
-						return preparedAutomaticConnection{tcp: conn, echCandidates: cloneServiceCandidates(got.echCandidates)}, nil
+						return preparedAutomaticConnection{tcp: conn, tcpAddrs: tcpPending.tcpAddrs, echCandidates: cloneServiceCandidates(got.echCandidates)}, nil
 					}
 					if t.ech == core.ECHOn {
 						tcpPending.cleanup.close()
@@ -922,7 +929,7 @@ func (t *automaticHTTP3Transport) prepare(ctx context.Context, origin *url.URL, 
 					}
 					selectTiming(tcpPending.timing)
 					race.selectResult(tcpPending)
-					return preparedAutomaticConnection{tcp: tcpPending.tcp}, nil
+					return preparedAutomaticConnection{tcp: tcpPending.tcp, tcpAddrs: tcpPending.tcpAddrs}, nil
 				}
 				if t.ech == core.ECHOn {
 					continue
@@ -959,10 +966,19 @@ func (t *automaticHTTP3Transport) prepare(ctx context.Context, origin *url.URL, 
 				}
 			}
 		case <-raceCtx.Done():
+			if tcpErr != nil && ctx.Err() == nil {
+				// The connect limit ended the wait for an alternative.
+				return preparedAutomaticConnection{}, tcpErr
+			}
 			if err := context.Cause(raceCtx); err != nil {
 				return preparedAutomaticConnection{}, err
 			}
 		}
+	}
+	// Discovery and HTTP/3 are optional. The TCP failure is the reason that
+	// the origin cannot be reached, so report it whatever finished last.
+	if tcpErr != nil {
+		return preparedAutomaticConnection{}, tcpErr
 	}
 	if lastErr == nil {
 		lastErr = errors.New("automatic HTTP/3 and TCP connection failed")
@@ -1181,7 +1197,7 @@ func (t *automaticHTTP3Transport) roundTripTCP(req *http.Request, prepared prepa
 	closeH3Transports(closeH3)
 	resp, err := rt.RoundTrip(req)
 	if resp != nil && resp.Header != nil {
-		t.scheduleAltSvc(req.Context(), req.URL, resp.Header.Get("Alt-Svc"))
+		t.scheduleAltSvc(req.URL, prepared.tcpAddrs, resp.Header.Get("Alt-Svc"))
 	}
 	return resp, err
 }
@@ -1249,7 +1265,7 @@ func (t *automaticHTTP3Transport) roundTripH3(req *http.Request, prepared prepar
 		return nil, err
 	}
 	if resp != nil && resp.Header != nil {
-		t.scheduleAltSvc(req.Context(), req.URL, resp.Header.Get("Alt-Svc"))
+		t.scheduleAltSvc(req.URL, nil, resp.Header.Get("Alt-Svc"))
 	}
 	return resp, nil
 }
@@ -1507,7 +1523,9 @@ func parsePort(value string) int {
 	return port
 }
 
-func (t *automaticHTTP3Transport) scheduleAltSvc(ctx context.Context, origin *url.URL, header string) {
+// scheduleAltSvc records the Alt-Svc alternatives of a response from origin.
+// originAddrs holds freshly resolved addresses of origin, if any.
+func (t *automaticHTTP3Transport) scheduleAltSvc(origin *url.URL, originAddrs []net.IPAddr, header string) {
 	if t == nil || strings.TrimSpace(header) == "" || origin == nil {
 		return
 	}
@@ -1521,11 +1539,27 @@ func (t *automaticHTTP3Transport) scheduleAltSvc(ctx context.Context, origin *ur
 	}
 	go func() {
 		defer func() { <-t.altSvcSlots }()
-		t.recordAltSvc(ctx, origin, header)
+		// The request can end before this update, so do not use its context.
+		t.recordAltSvc(context.Background(), origin, originAddrs, header)
 	}()
 }
 
-func (t *automaticHTTP3Transport) recordAltSvc(ctx context.Context, origin *url.URL, header string) {
+// waitAltSvc waits at most altSvcCloseWait for pending Alt-Svc updates. It
+// keeps the slots that it takes, so call it only when the transport closes.
+// A slower update ends at its lookup timeout and is not saved.
+func (t *automaticHTTP3Transport) waitAltSvc() {
+	timer := time.NewTimer(altSvcCloseWait)
+	defer timer.Stop()
+	for range cap(t.altSvcSlots) {
+		select {
+		case t.altSvcSlots <- struct{}{}:
+		case <-timer.C:
+			return
+		}
+	}
+}
+
+func (t *automaticHTTP3Transport) recordAltSvc(ctx context.Context, origin *url.URL, originAddrs []net.IPAddr, header string) {
 	if strings.TrimSpace(header) == "" {
 		return
 	}
@@ -1536,6 +1570,10 @@ func (t *automaticHTTP3Transport) recordAltSvc(ctx context.Context, origin *url.
 	lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
 	key := automaticH3CacheKey(origin, t.resolver)
+	if _, static, _ := t.resolver.ResolveAddressOverride("tcp", origin.Hostname(), originPort(origin)); static {
+		// A static mapping applies only to its own port.
+		originAddrs = nil
+	}
 	for _, item := range splitAltSvc(header) {
 		if item.clear {
 			t.cache.clearAltSvc(key)
@@ -1554,6 +1592,8 @@ func (t *automaticHTTP3Transport) recordAltSvc(ctx context.Context, origin *url.
 				continue
 			}
 			addresses = override.Addrs
+		} else if len(originAddrs) > 0 && strings.EqualFold(host, origin.Hostname()) {
+			addresses = originAddrs
 		} else {
 			addresses, err = t.resolver.LookupIPAddr(lookupCtx, host)
 			if err != nil {
