@@ -2,6 +2,7 @@ package format
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -865,5 +866,45 @@ func wellFormedCSS(input string) bool {
 				open = open[:len(open)-1]
 			}
 		}
+	}
+}
+
+// TestFormatCSSKeepsSelectors formats selectors that already have the
+// spacing of the formatter, so the output must have the same selector.
+func TestFormatCSSKeepsSelectors(t *testing.T) {
+	compounds := []string{
+		`div`, `*`, `.a.b`, `#c.d`, `[href]`, `input[type="text"].foo`, `a[href]:hover`,
+		`[a][b="c"]::before`, `[href$=".pdf" i]`, `a:not([b]).c`, `.w-\[10px\]:hover`,
+		`.sm\:w-1\/2`, `.\31 0px.a`, `.a\31 .b`, `#a\.b[c]`, `.\e9 t\e9 :hover`, `&[a]`,
+	}
+	selectors := slices.Clone(compounds)
+	for _, left := range compounds {
+		for _, right := range compounds {
+			for _, combinator := range []string{" ", " > ", " + ", " ~ ", ", "} {
+				selectors = append(selectors, left+combinator+right)
+			}
+		}
+	}
+	for _, selector := range selectors {
+		p := core.TestPrinter(false)
+		if err := FormatCSS([]byte(selector+"{x:y}"), p); err != nil {
+			t.Fatal(err)
+		}
+		want := selector + " {\n  x: y;\n}\n"
+		if got := string(p.Bytes()); got != want {
+			t.Fatalf("FormatCSS() = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestFormatCSSEscapesInValues(t *testing.T) {
+	input := `@font-face{font-family:a\;b;width:100px\9;color:red\9 !important;height:0\9}`
+	want := "@font-face {\n  font-family: a\\;b;\n  width: 100px\\9;\n  color: red\\9 !important;\n  height: 0\\9;\n}\n"
+	p := core.TestPrinter(false)
+	if err := FormatCSS([]byte(input), p); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(p.Bytes()); got != want {
+		t.Fatalf("FormatCSS() = %q, want %q", got, want)
 	}
 }

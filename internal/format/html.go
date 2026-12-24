@@ -115,13 +115,39 @@ var preserveWhitespaceElements = map[string]bool{
 	"textarea": true,
 }
 
+// htmlIntegrationPoints are the SVG and MathML elements that contain HTML.
+var htmlIntegrationPoints = map[string]bool{
+	"foreignobject": true,
+	"desc":          true,
+	"title":         true,
+	"mi":            true,
+	"mn":            true,
+	"mo":            true,
+	"ms":            true,
+	"mtext":         true,
+}
+
 const maxHTMLEndTagSearchDepth = 32
 
 // htmlStackEntry tracks information about an open element.
 type htmlStackEntry struct {
-	tagName       string
-	isBlock       bool
-	hasBlockChild bool // true if a block-level child has been output
+	tagName            string
+	isBlock            bool
+	hasBlockChild      bool // true if a block-level child has been output
+	preserveWhitespace bool // true in a <pre> or <textarea>, at any depth
+	foreign            bool // true for an SVG or MathML element
+}
+
+// newHTMLStackEntry returns the entry for an element that opens in parent.
+func newHTMLStackEntry(tagName string, parent htmlStackEntry) htmlStackEntry {
+	return htmlStackEntry{
+		tagName: tagName,
+		// A line break or an indent would change preserved text.
+		isBlock:            blockElements[tagName] && !parent.preserveWhitespace,
+		preserveWhitespace: parent.preserveWhitespace || preserveWhitespaceElements[tagName],
+		foreign: tagName == "svg" || tagName == "math" ||
+			parent.foreign && !htmlIntegrationPoints[parent.tagName],
+	}
 }
 
 // FormatHTML formats the provided HTML to the Printer.
@@ -147,8 +173,24 @@ func formatHTML(buf []byte, w *core.Printer) error {
 
 	var stack []htmlStackEntry
 
+	// Whitespace between inline content is visible, as in "<a>x</a> <a>y</a>".
+	// Next to a block element it is only layout. So it stays pending until the
+	// next token shows whether inline content follows.
+	afterInline, pendingSpace := false, false
+	writePendingSpace := func(isBlock bool) {
+		if pendingSpace && !isBlock {
+			w.WriteString(" ")
+		}
+		pendingSpace = false
+		afterInline = !isBlock
+	}
+
 	for {
 		tt := tokenizer.Next()
+		var parent htmlStackEntry
+		if len(stack) > 0 {
+			parent = stack[len(stack)-1]
+		}
 
 		switch tt {
 		case html.ErrorToken:
@@ -161,6 +203,7 @@ func formatHTML(buf []byte, w *core.Printer) error {
 
 		case html.DoctypeToken:
 			// Doctype is always at the start, no need for preceding newline.
+			writePendingSpace(true)
 			w.WriteString("<!")
 			writeHTMLDoctype(w, tokenizer.Token())
 			w.WriteString(">\n")
@@ -170,11 +213,14 @@ func formatHTML(buf []byte, w *core.Printer) error {
 			tagNameStr := string(tagName)
 			tagNameLower := strings.ToLower(tagNameStr)
 
-			isBlock := blockElements[tagNameLower]
+			element := newHTMLStackEntry(tagNameLower, parent)
+			isBlock := element.isBlock
 			isVoid := voidElements[tagNameLower]
 			if !isVoid && len(stack) >= core.MaxFormatterNestingDepth {
 				return core.LimitError{Subsystem: "HTML nesting depth", Limit: core.MaxFormatterNestingDepth}
 			}
+
+			writePendingSpace(isBlock)
 
 			// Mark parent as having a block child if this is a block element.
 			if isBlock && len(stack) > 0 {
@@ -193,11 +239,7 @@ func formatHTML(buf []byte, w *core.Printer) error {
 			w.WriteString(">")
 
 			if !isVoid {
-				stack = append(stack, htmlStackEntry{
-					tagName:       tagNameLower,
-					isBlock:       isBlock,
-					hasBlockChild: false,
-				})
+				stack = append(stack, element)
 			} else if isBlock {
 				w.WriteString("\n")
 			}
@@ -230,6 +272,7 @@ func formatHTML(buf []byte, w *core.Printer) error {
 				}
 			}
 
+			writePendingSpace(entry.isBlock)
 			if entry.isBlock && entry.hasBlockChild {
 				writeIndent(w, len(stack))
 			}
@@ -245,9 +288,10 @@ func formatHTML(buf []byte, w *core.Printer) error {
 		case html.SelfClosingTagToken:
 			tagName, hasAttr := tokenizer.TagName()
 			tagNameStr := string(tagName)
-			tagNameLower := strings.ToLower(tagNameStr)
+			element := newHTMLStackEntry(strings.ToLower(tagNameStr), parent)
+			isBlock := element.isBlock
 
-			isBlock := blockElements[tagNameLower]
+			writePendingSpace(isBlock)
 
 			// Mark parent as having a block child if this is a block element.
 			if isBlock && len(stack) > 0 {
@@ -263,6 +307,11 @@ func formatHTML(buf []byte, w *core.Printer) error {
 			if hasAttr {
 				writeHTMLAttributes(w, tokenizer)
 			}
+			if element.foreign {
+				// Only SVG and MathML have self-closing tags. In HTML, the
+				// slash has no meaning.
+				w.WriteString("/")
+			}
 			w.WriteString(">")
 
 			if isBlock {
@@ -273,16 +322,8 @@ func formatHTML(buf []byte, w *core.Printer) error {
 			text := htmlSourceText(tokenizer.Raw())
 
 			// Check if we're inside a raw text or whitespace-preserving element.
-			inRawText := false
-			inPreserveWS := false
-			if len(stack) > 0 {
-				currentTag := stack[len(stack)-1].tagName
-				inRawText = rawTextElements[currentTag]
-				inPreserveWS = preserveWhitespaceElements[currentTag]
-			}
-
-			if inRawText || inPreserveWS {
-				if len(stack) > 0 && stack[len(stack)-1].tagName == "style" {
+			if rawTextElements[parent.tagName] || parent.preserveWhitespace {
+				if parent.tagName == "style" && !parent.preserveWhitespace {
 					// Format CSS content inside <style> tags.
 					w.WriteString("\n")
 					trimmedText := bytes.TrimSpace(text)
@@ -306,11 +347,14 @@ func formatHTML(buf []byte, w *core.Printer) error {
 					w.Reset()
 				}
 			} else {
-				// Skip text that is only whitespace (formatting whitespace in source).
+				// Text that is only whitespace is pending or skipped.
 				// For text with content, normalize by trimming leading/trailing whitespace
 				// but preserve space between inline elements.
 				trimmed := bytes.TrimSpace(text)
-				if len(trimmed) > 0 {
+				if len(trimmed) == 0 {
+					pendingSpace = afterInline
+				} else {
+					writePendingSpace(false)
 					// Check if original text had leading/trailing spaces that should
 					// be preserved for inline element separation.
 					hasLeadingSpace := len(text) > 0 && (text[0] == ' ' || text[0] == '\t' || text[0] == '\n' || text[0] == '\r')
@@ -327,8 +371,10 @@ func formatHTML(buf []byte, w *core.Printer) error {
 			}
 
 		case html.CommentToken:
-			// Comments are treated like block elements.
-			if len(stack) > 0 {
+			// Comments are treated like block elements, except where a line
+			// break would change preserved text.
+			writePendingSpace(!parent.preserveWhitespace)
+			if len(stack) > 0 && !parent.preserveWhitespace {
 				if !stack[len(stack)-1].hasBlockChild {
 					w.WriteString("\n")
 				}
@@ -337,7 +383,10 @@ func formatHTML(buf []byte, w *core.Printer) error {
 			}
 			w.WriteString("<!--")
 			writeHTMLComment(w, htmlCommentText(tokenizer))
-			w.WriteString("-->\n")
+			w.WriteString("-->")
+			if !parent.preserveWhitespace {
+				w.WriteString("\n")
+			}
 		}
 	}
 }
