@@ -19,8 +19,15 @@ func FormatJSON(buf []byte, p *core.Printer) error {
 	return err
 }
 
+// newJSONDecoder returns the decoder that all JSON formatters use. RFC 8259
+// permits duplicate object names, and a formatter must show the data as the
+// server sent it. The jsontext default rejects them.
+func newJSONDecoder(r io.Reader) *jsontext.Decoder {
+	return jsontext.NewDecoder(r, jsontext.AllowDuplicateNames(true))
+}
+
 func formatJSON(r io.Reader, p *core.Printer) error {
-	dec := jsontext.NewDecoder(r)
+	dec := newJSONDecoder(r)
 	if err := formatJSONValue(dec, p, 0); err != nil {
 		return err
 	}

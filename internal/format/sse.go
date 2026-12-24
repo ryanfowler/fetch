@@ -2,7 +2,6 @@ package format
 
 import (
 	"bytes"
-	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -48,7 +47,7 @@ func writeEventStreamType(t string, p *core.Printer) error {
 }
 
 func writeEventStreamData(d string, p *core.Printer) error {
-	dec := jsontext.NewDecoder(strings.NewReader(d))
+	dec := newJSONDecoder(strings.NewReader(d))
 	if formatNDJSONValue(dec, p) == nil {
 		// Ensure there are no more tokens in the event.
 		_, err := dec.ReadToken()

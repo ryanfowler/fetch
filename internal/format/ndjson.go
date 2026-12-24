@@ -13,7 +13,7 @@ import (
 // FormatJSONLine formats the provided raw JSON data as a single compact line
 // to the Printer.
 func FormatJSONLine(buf []byte, p *core.Printer) error {
-	dec := jsontext.NewDecoder(bytes.NewReader(buf))
+	dec := newJSONDecoder(bytes.NewReader(buf))
 	err := formatNDJSONValue(dec, p)
 	if err != nil {
 		p.Discard()

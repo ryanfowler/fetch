@@ -70,6 +70,7 @@ Features:
 
 - Pretty-printing with proper indentation
 - Syntax highlighting for keys, strings, numbers, booleans, null
+- Duplicate object names are kept in their original order, also in event streams and NDJSON
 
 ```sh
 fetch example.com/api/users
