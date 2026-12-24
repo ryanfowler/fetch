@@ -8,7 +8,7 @@ func TestIsImageContentType(t *testing.T) {
 			t.Errorf("isImageContentType(%q) = false", contentType)
 		}
 	}
-	for _, contentType := range []string{"text/plain", "application/octet-stream", ""} {
+	for _, contentType := range []string{"text/plain", "application/octet-stream", "image/svg+xml", ""} {
 		if isImageContentType(contentType) {
 			t.Errorf("isImageContentType(%q) = true", contentType)
 		}

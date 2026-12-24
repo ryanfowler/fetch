@@ -95,6 +95,8 @@ Features:
 
 - Proper indentation
 - Color-coded elements, attributes, and content
+- Namespace prefixes, such as `soap:` in `<soap:Body>`, are kept
+- SVG images (`image/svg+xml`) are shown as XML text
 
 ```sh
 fetch example.com/api/data.xml
@@ -119,7 +121,8 @@ Output:
 Features:
 
 - Syntax highlighting for keys, string values, comments, anchors/aliases, tags, and document markers
-- Original formatting preserved exactly
+- Original text kept exactly. Only CRLF line endings change to LF, and control
+  characters are escaped
 
 ```sh
 fetch example.com/config.yaml
@@ -280,6 +283,7 @@ Features:
 - Event type and data parsing
 - JSON in `data:` fields is formatted when each event is complete
 - LF, CRLF, and CR line endings are supported
+- An event with an empty `data` field is shown with only its type
 - Individual events are limited to 16 MiB
 
 In automatic compression mode, a compressed `text/event-stream` response to a
@@ -326,9 +330,10 @@ Output:
 
 ### Images
 
-**Content-Type**: `image/*`
+**Content-Type**: `image/*`, except `image/*+xml`
 
-Images are rendered directly in the terminal. See [Image Rendering](image-rendering.md) for details.
+Images are rendered directly in the terminal. When stdout is not a terminal,
+`fetch` writes the original image bytes, also with `--format on`. See [Image Rendering](image-rendering.md) for details.
 
 ## Output to File
 

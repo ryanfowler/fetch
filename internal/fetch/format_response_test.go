@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -119,4 +120,33 @@ func readFormattedResponse(t *testing.T, body []byte) []byte {
 		t.Fatalf("reading formatted response: %v", err)
 	}
 	return got
+}
+
+func TestFormatResponseKeepsImageThatCannotBeRendered(t *testing.T) {
+	const body = "\x00\x00\x00 ftypavif"
+	for _, terminal := range []bool{false, true} {
+		t.Run(fmt.Sprintf("terminal=%t", terminal), func(t *testing.T) {
+			wasStdoutTerm := core.IsStdoutTerm
+			core.IsStdoutTerm = terminal
+			t.Cleanup(func() { core.IsStdoutTerm = wasStdoutTerm })
+
+			resp := &http.Response{
+				Body:    io.NopCloser(strings.NewReader(body)),
+				Header:  http.Header{"Content-Type": {"image/avif"}},
+				Request: &http.Request{Method: "GET"},
+			}
+			r := &Request{
+				Format:        core.FormatOn,
+				PrinterHandle: core.NewHandle(core.ColorOff),
+				Verbosity:     core.VSilent,
+			}
+			reader, err := formatResponse(context.Background(), r, resp, nil, nil)
+			if err != nil {
+				t.Fatalf("formatResponse() error = %v", err)
+			}
+			if got, err := io.ReadAll(reader); err != nil || string(got) != body {
+				t.Fatalf("body = %q, %v, want %q", got, err, body)
+			}
+		})
+	}
 }

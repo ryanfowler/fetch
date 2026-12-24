@@ -200,3 +200,15 @@ func TestGetContentType(t *testing.T) {
 		})
 	}
 }
+
+func TestGetContentTypeXMLImage(t *testing.T) {
+	for contentType, want := range map[string]ContentType{
+		"image/svg+xml; charset=utf-8": TypeXML,
+		"image/png":                    TypeImage,
+	} {
+		got, _ := GetContentType(http.Header{"Content-Type": {contentType}})
+		if got != want {
+			t.Errorf("GetContentType(%q) = %v, want %v", contentType, got, want)
+		}
+	}
+}

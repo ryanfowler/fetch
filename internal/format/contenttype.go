@@ -43,6 +43,10 @@ func GetContentType(headers http.Header) (ContentType, string) {
 	if typ, subtype, ok := strings.Cut(mediaType, "/"); ok {
 		switch typ {
 		case "image":
+			if strings.HasSuffix(subtype, "+xml") {
+				// An image such as SVG is text, and has no raster decoder.
+				return TypeXML, charset
+			}
 			return TypeImage, charset
 		case "application":
 			if subtype == "grpc" || strings.HasPrefix(subtype, "grpc+") {

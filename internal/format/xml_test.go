@@ -1,7 +1,12 @@
 package format
 
 import (
+	"bytes"
+	"encoding/xml"
 	"errors"
+	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -185,5 +190,76 @@ func TestEscapeXMLString(t *testing.T) {
 				t.Errorf("escapeXMLString() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestFormatXMLNamespacesAndText(t *testing.T) {
+	input := `<s:Envelope xmlns="urn:d" xmlns:s="urn:s"><s:Body s:id="1" id="2">` +
+		`<m xml:lang="en" t="a&#10;b">line 1` + "\n\tline 2&#13;" + `</m></s:Body></s:Envelope>`
+	want := `<s:Envelope xmlns="urn:d" xmlns:s="urn:s">
+  <s:Body s:id="1" id="2">
+    <m xml:lang="en" t="a&#xA;b">line 1
+	line 2</m>
+  </s:Body>
+</s:Envelope>
+`
+	p := core.TestPrinter(false)
+	if err := FormatXML([]byte(input), p); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(p.Bytes()); got != want {
+		t.Fatalf("FormatXML() = %q, want %q", got, want)
+	}
+}
+
+func TestFormatXMLRejectsMismatchedTags(t *testing.T) {
+	for _, input := range []string{"<a>", "<a></b>", "<a><b></a></b>", "<x:a></y:a>", "<a></x:a>"} {
+		p := core.TestPrinter(false)
+		if err := FormatXML([]byte(input), p); err == nil {
+			t.Errorf("FormatXML(%q) = %q, want an error", input, p.Bytes())
+		}
+	}
+}
+
+func TestFormatXMLKeepsTokens(t *testing.T) {
+	inputs := []string{
+		`<?xml version="1.0"?><!DOCTYPE r><r><!-- c --><a/><b c="&lt;&quot;&amp;">x &lt; y</b></r>`,
+		`<rss xmlns:atom="urn:a"><atom:link href="u?a=1&amp;b=2"/><content:encoded><![CDATA[<p>a & b</p>]]></content:encoded></rss>`,
+		"<p>one <b>two</b> three\nfour</p>",
+		`<svg xmlns="s" xmlns:xlink="x"><use xlink:href="#a"/></svg>`,
+	}
+	for _, input := range inputs {
+		p := core.TestPrinter(false)
+		if err := FormatXML([]byte(input), p); err != nil {
+			t.Fatal(err)
+		}
+		got, want := xmlTokens(t, string(p.Bytes())), xmlTokens(t, input)
+		if !slices.Equal(got, want) {
+			t.Errorf("tokens of FormatXML(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+// xmlTokens describes the tokens of input without the whitespace around text,
+// which the formatter can change.
+func xmlTokens(t *testing.T, input string) []string {
+	t.Helper()
+	var tokens []string
+	dec := xml.NewDecoder(strings.NewReader(input))
+	for {
+		tok, err := dec.RawToken()
+		if errors.Is(err, io.EOF) {
+			return tokens
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text, ok := tok.(xml.CharData); ok {
+			tok = xml.CharData(bytes.TrimSpace(text))
+			if len(bytes.TrimSpace(text)) == 0 {
+				continue
+			}
+		}
+		tokens = append(tokens, fmt.Sprintf("%T %+q", tok, tok))
 	}
 }

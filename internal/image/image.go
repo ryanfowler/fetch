@@ -11,7 +11,6 @@ import (
 	"image/png"
 	"io"
 	"math"
-	"os"
 	"strings"
 
 	"github.com/ryanfowler/fetch/internal/core"
@@ -21,28 +20,13 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-// Render renders the provided raw image to stdout using the legacy boolean
-// API. A true value restricts decoding to built-in decoders. New callers
-// should use RenderWithMode so auto mode cannot accidentally run a process.
-func Render(ctx context.Context, b []byte, nativeOnly bool) error {
-	mode := core.ImageExternal
-	if nativeOnly {
-		mode = core.ImageNative
-	}
-	return RenderWithMode(ctx, b, mode)
-}
-
-// RenderWithMode renders an image using the requested image policy. Unknown
-// and auto modes are deliberately built-in-only. External processes are an
-// explicit opt-in because image responses are untrusted input and adapters
-// have a much larger attack surface than the Go decoders.
-func RenderWithMode(ctx context.Context, b []byte, mode core.ImageSetting) error {
-	return RenderWithModeTo(ctx, b, mode, os.Stdout)
-}
-
 // RenderWithModeTo decodes an image and writes its terminal presentation to
 // dst. Keeping the destination explicit lets Markdown presentation buffer
 // image protocols together with the surrounding document.
+//
+// Unknown and auto modes are deliberately built-in-only. External processes
+// are an explicit opt-in because image responses are untrusted input and
+// adapters have a much larger attack surface than the Go decoders.
 func RenderWithModeTo(ctx context.Context, b []byte, mode core.ImageSetting, dst io.Writer) error {
 	if mode == core.ImageOff {
 		return errors.New("image rendering is disabled")

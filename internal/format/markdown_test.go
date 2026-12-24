@@ -1432,7 +1432,7 @@ func TestFormatMarkdownFrontMatter(t *testing.T) {
 		{
 			name:  "front matter only",
 			input: "---\nkey: value\n---\n",
-			want:  "---\nkey: value\n---",
+			want:  "---\nkey: value\n---\n",
 		},
 		{
 			name:  "empty front matter",

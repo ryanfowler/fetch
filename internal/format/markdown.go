@@ -75,7 +75,7 @@ func FormatMarkdownWithOptions(buf []byte, p *core.Printer, options MarkdownOpti
 		} else {
 			p.Write(block.Bytes())
 			if len(rest) > 0 {
-				p.WriteString("\n\n")
+				p.WriteString("\n")
 			}
 		}
 	}

@@ -47,6 +47,10 @@ func writeEventStreamType(t string, p *core.Printer) error {
 }
 
 func writeEventStreamData(d string, p *core.Printer) error {
+	if d == "" {
+		return nil
+	}
+
 	dec := newJSONDecoder(strings.NewReader(d))
 	if formatNDJSONValue(dec, p) == nil {
 		// Ensure there are no more tokens in the event.
@@ -93,6 +97,9 @@ func streamEvents(r io.Reader) iter.Seq2[event, error] {
 		lineNumber := 0
 
 		dispatch := func() bool {
+			// An event without a data field is ignored. A data field with an
+			// empty value still adds a newline, so its event is dispatched.
+			hasData := data.Len() > 0
 			ev := event{
 				LastID: lastEventID,
 				Type:   eventType,
@@ -103,7 +110,7 @@ func streamEvents(r io.Reader) iter.Seq2[event, error] {
 			data.Reset()
 			eventBytesPending = 0
 
-			if ev.Data == "" {
+			if !hasData {
 				return true
 			}
 			if ev.Type == "" {

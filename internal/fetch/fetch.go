@@ -764,8 +764,10 @@ func formatResponse(ctx context.Context, r *Request, resp *http.Response, cc *cl
 		return newFormattedStream(transcodeReader(resp.Body, charset), p, fn, resp.Body), nil
 	}
 
-	// If image rendering is disabled, return the reader immediately.
-	if contentType == format.TypeImage && r.Image == core.ImageOff {
+	// Images can only be rendered on a terminal. Without rendering, return the
+	// reader immediately.
+	rawImage := r.Image == core.ImageOff || !core.IsStdoutTerm
+	if contentType == format.TypeImage && rawImage {
 		return resp.Body, nil
 	}
 
@@ -779,7 +781,7 @@ func formatResponse(ctx context.Context, r *Request, resp *http.Response, cc *cl
 			return nil, err
 		}
 		contentType = format.SniffContentType(prefix)
-		if contentType == format.TypeUnknown || (contentType == format.TypeImage && r.Image == core.ImageOff) {
+		if contentType == format.TypeUnknown || (contentType == format.TypeImage && rawImage) {
 			return newUntrustedResponseReader(newReaderWithCloser(io.MultiReader(bytes.NewReader(prefix), resp.Body), resp.Body)), nil
 		}
 	}
@@ -806,7 +808,22 @@ func formatResponse(ctx context.Context, r *Request, resp *http.Response, cc *cl
 
 	// Special cases that need extra context beyond ([]byte, *Printer).
 	if contentType == format.TypeImage {
-		return nil, image.RenderWithMode(ctx, buf, r.Image)
+		if len(buf) == 0 {
+			// A response such as 204 has no image, which is not an error.
+			return bytes.NewReader(nil), nil
+		}
+		var rendered bytes.Buffer
+		err := image.RenderWithModeTo(ctx, buf, r.Image, &rendered)
+		if err == nil {
+			return terminalPresentationReader{Reader: &rendered}, nil
+		}
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		// Keep the body: the output path shows it when it is text, and
+		// otherwise prints the binary warning.
+		core.WriteWarningMsgIf(r.PrinterHandle.Stderr(), "unable to render the image: "+err.Error(), r.Verbosity == core.VSilent)
+		return newUntrustedResponseReader(bytes.NewReader(buf)), nil
 	}
 	if contentType == format.TypeProtobuf && r.responseType != nil {
 		if formatted, err := formatWithBoundedOutput(p, "formatted response", func(out *core.Printer) error {
@@ -996,7 +1013,7 @@ func streamToStdoutWithPagerContent(ctx context.Context, r io.Reader, p *core.Pr
 	// terminal controls before sending them to a terminal, but leave explicit
 	// raw output and formatted ANSI output unchanged.
 	sanitizeTerminal := false
-	if _, ok := r.(interface{ untrustedResponse() }); ok && core.IsStdoutTerm && !forceOutput && !imageOutput {
+	if _, ok := r.(interface{ untrustedResponse() }); ok && core.IsStdoutTerm && !forceOutput {
 		sanitizeTerminal = true
 	}
 
@@ -1047,8 +1064,8 @@ func streamToStdoutWithPagerContent(ctx context.Context, r io.Reader, p *core.Pr
 }
 
 func isImageContentType(contentType string) bool {
-	contentType, _, _ = strings.Cut(strings.ToLower(contentType), ";")
-	return strings.HasPrefix(strings.TrimSpace(contentType), "image/")
+	typ, _ := format.GetContentType(http.Header{"Content-Type": {contentType}})
+	return typ == format.TypeImage
 }
 
 func getExitCodeForStatus(status int) int {
