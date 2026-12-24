@@ -763,6 +763,12 @@ func isRetryableError(err error) bool {
 		return true
 	}
 
+	// Retry when the server drops the connection before it completes the
+	// response headers. net/http reports this as a plain EOF, not a net.Error.
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+
 	// Retry on net.Error (includes timeouts, DNS errors, and connection errors).
 	_, ok := errors.AsType[net.Error](err)
 	return ok
