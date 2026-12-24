@@ -24,6 +24,7 @@ omits `Content-Length`.
 | DoH wire response                        | 65,535 bytes                              |
 | DoH JSON/error response                  | 1 MiB bounded body                        |
 | Default DoH transaction timeout          | 5 seconds when no narrower budget applies |
+| Default UDP DNS transaction timeout      | 5 seconds without a request timeout       |
 | Release metadata                         | 1 MiB                                     |
 | Update checksum sidecar                  | 1 KiB                                     |
 | Update archive                           | 128 MiB                                   |

@@ -13,8 +13,13 @@ func (e *RCodeError) Error() string {
 	return e.Prefix + ": " + RCodeName(e.Code)
 }
 
-// rcodeNXDomain is the NXDOMAIN response code.
-const rcodeNXDomain = 3
+// DNS response codes that change how a caller continues.
+const (
+	rcodeServFail = 2
+	rcodeNXDomain = 3
+	rcodeNotImp   = 4
+	rcodeRefused  = 5
+)
 
 // errNoAddresses reports that every address family answered without
 // addresses. It is a NODATA result, with the message that Go's resolver uses.

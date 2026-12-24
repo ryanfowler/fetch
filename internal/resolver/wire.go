@@ -301,9 +301,8 @@ func DecodeMessage(packet []byte) (*Message, error) {
 	m.Authorities = make([]Record, 0, counts[2])
 	m.Additionals = make([]Record, 0, counts[3])
 	off := 12
-	boundaries := make(map[int]struct{}, total)
 	for i := 0; i < int(counts[0]); i++ {
-		name, next, err := decodeNameWithBoundaries(packet, off, boundaries)
+		name, next, err := decodeName(packet, off)
 		if err != nil {
 			return nil, fmt.Errorf("question %d name: %w", i, err)
 		}
@@ -322,7 +321,7 @@ func DecodeMessage(packet []byte) (*Message, error) {
 	}
 	for si, section := range sections {
 		for i := 0; i < int(section.count); i++ {
-			record, next, err := decodeRecord(packet, off, boundaries)
+			record, next, err := decodeRecord(packet, off)
 			if err == nil && record.Type == dnsTypeOPT {
 				if si != 2 {
 					err = errors.New("OPT record is not in the additional section")
@@ -358,8 +357,8 @@ func DecodeMessage(packet []byte) (*Message, error) {
 	return m, nil
 }
 
-func decodeRecord(packet []byte, off int, boundaries map[int]struct{}) (Record, int, error) {
-	name, next, err := decodeNameWithBoundaries(packet, off, boundaries)
+func decodeRecord(packet []byte, off int) (Record, int, error) {
+	name, next, err := decodeName(packet, off)
 	if err != nil {
 		return Record{}, 0, fmt.Errorf("owner name: %w", err)
 	}
@@ -375,15 +374,15 @@ func decodeRecord(packet []byte, off int, boundaries map[int]struct{}) (Record, 
 	}
 	end := off + rdlen
 	record.RData = append([]byte(nil), packet[off:end]...)
-	if err := decodeKnownRData(&record, packet, off, end, boundaries); err != nil {
+	if err := decodeKnownRData(&record, packet, off, end); err != nil {
 		return Record{}, 0, err
 	}
 	return record, end, nil
 }
 
-func decodeKnownRData(record *Record, packet []byte, start, end int, boundaries map[int]struct{}) error {
+func decodeKnownRData(record *Record, packet []byte, start, end int) error {
 	name := func(at int) (*Name, int, error) {
-		n, next, err := decodeNameWithBoundaries(packet, at, boundaries)
+		n, next, err := decodeName(packet, at)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -529,16 +528,13 @@ func decodeKnownRData(record *Record, packet []byte, start, end int, boundaries 
 	return nil
 }
 
+// decodeName decodes the name at off and returns the offset after it. A
+// compression pointer may target any earlier offset, because a server may
+// point into the RDATA of a type that this package does not decode, such as
+// DNAME. The jump, label, and size limits bound the work.
 func decodeName(packet []byte, off int) (Name, int, error) {
-	return decodeNameWithBoundaries(packet, off, nil)
-}
-
-func decodeNameWithBoundaries(packet []byte, off int, boundaries map[int]struct{}) (Name, int, error) {
 	if off < 0 || off >= len(packet) {
 		return Name{}, 0, errors.New("DNS name offset is outside packet")
-	}
-	if boundaries != nil {
-		boundaries[off] = struct{}{}
 	}
 	labels := make([][]byte, 0, 4)
 	cursor, next, jumps, wireSize := off, off, 0, 1
@@ -551,9 +547,6 @@ func decodeNameWithBoundaries(packet []byte, off int, boundaries map[int]struct{
 		ln := packet[cursor]
 		switch {
 		case ln == 0:
-			if boundaries != nil {
-				boundaries[cursor] = struct{}{}
-			}
 			if !jumped {
 				next = cursor + 1
 			}
@@ -569,11 +562,6 @@ func decodeNameWithBoundaries(packet []byte, off int, boundaries map[int]struct{
 			target := int(ln&0x3f)<<8 | int(packet[cursor+1])
 			if target >= cursor {
 				return Name{}, 0, errors.New("DNS compression pointer points forward")
-			}
-			if boundaries != nil {
-				if _, ok := boundaries[target]; !ok {
-					return Name{}, 0, errors.New("DNS compression pointer targets a non-label boundary")
-				}
 			}
 			if _, ok := seen[target]; ok {
 				return Name{}, 0, errors.New("DNS compression pointer loop")
@@ -591,9 +579,6 @@ func decodeNameWithBoundaries(packet []byte, off int, boundaries map[int]struct{
 		case ln&0xc0 != 0:
 			return Name{}, 0, errors.New("DNS name uses an invalid label type")
 		default:
-			if boundaries != nil {
-				boundaries[cursor] = struct{}{}
-			}
 			if ln > maxDNSLabelBytes || cursor+1+int(ln) > len(packet) {
 				return Name{}, 0, errors.New("DNS label exceeds packet bounds")
 			}
@@ -613,12 +598,17 @@ func decodeNameWithBoundaries(packet []byte, off int, boundaries map[int]struct{
 const (
 	// DNS retransmission is deliberately short enough to recover from a lost
 	// packet without making a normal lookup unnecessarily slow. A finite
-	// parent context can shorten it further.
+	// parent context can shorten it further. The last transmission waits for
+	// the rest of the transaction budget, because the server can be slow.
 	dnsRetransmissionInterval = time.Second
 	dnsTransactionAttempts    = 2
-	maxDNSWirePacket          = 65535
-	maxDNSTCPFrames           = 8
-	maxDNSTCPBytes            = 256 * 1024
+	// dnsTransactionTimeout is the transaction budget when the caller has no
+	// deadline. It also limits optional lookups, such as service discovery,
+	// that must not use the complete budget of a request.
+	dnsTransactionTimeout = 5 * time.Second
+	maxDNSWirePacket      = 65535
+	maxDNSTCPFrames       = 8
+	maxDNSTCPBytes        = 256 * 1024
 )
 
 func lookupWireIPs(ctx context.Context, serverAddr, host string) ([]net.IPAddr, error) {
@@ -631,14 +621,18 @@ func lookupWireIPs(ctx context.Context, serverAddr, host string) ([]net.IPAddr, 
 // response is truncated, retries the same query over TCP. The boolean reports
 // whether TCP fallback was used so diagnostic callers can explain the result.
 func LookupUDPMessage(ctx context.Context, serverAddr, host string, typ uint16) (*Message, bool, error) {
-	return lookupUDPMessage(ctx, serverAddr, host, typ, dnsTransactionAttempts)
+	return lookupUDPMessage(ctx, serverAddr, host, typ, dnsTransactionAttempts, 0)
 }
 
-func lookupUDPMessage(ctx context.Context, serverAddr, host string, typ uint16, attempts int) (*Message, bool, error) {
+// lookupUDPMessage is LookupUDPMessage with an explicit transmission count and
+// budget. The budget covers the UDP transmissions and the TCP fallback, and the
+// context deadline can shorten it. A zero timeout uses the context deadline, or
+// dnsTransactionTimeout when there is none.
+func lookupUDPMessage(ctx context.Context, serverAddr, host string, typ uint16, attempts int, timeout time.Duration) (*Message, bool, error) {
 	if attempts < 1 {
 		attempts = 1
 	}
-	transactionDeadline := dnsTransactionDeadline(ctx)
+	transactionDeadline := dnsTransactionDeadline(ctx, timeout)
 	raw, id, err := EncodeQuery(host, typ)
 	if err != nil {
 		return nil, false, err
@@ -745,6 +739,16 @@ func transactUDP(ctx context.Context, conn *net.UDPConn, query []byte, id uint16
 		if err != nil {
 			return nil, failure(err)
 		}
+		// A server that already sent a malformed response is not slow. Give a
+		// valid response one more interval, not the rest of the budget.
+		shortenWait := func() {
+			if limit := time.Now().Add(dnsRetransmissionInterval); limit.Before(deadline) {
+				deadline = limit
+			}
+		}
+		if lastDecodeErr != nil {
+			shortenWait()
+		}
 		if err := conn.SetReadDeadline(deadline); err != nil {
 			return nil, err
 		}
@@ -773,6 +777,10 @@ func transactUDP(ctx context.Context, conn *net.UDPConn, query []byte, id uint16
 				// passes those checks but fails strict decoding does not end the
 				// receive window, because a valid response can still follow.
 				lastDecodeErr = decodeErr
+				shortenWait()
+				if err := conn.SetReadDeadline(deadline); err != nil {
+					return nil, err
+				}
 				continue
 			}
 			if !matched {
@@ -949,15 +957,22 @@ func sameUDPAddr(got *net.UDPAddr, expected net.Addr) bool {
 	return got.Port == want.Port && got.IP.Equal(want.IP) && got.Zone == want.Zone
 }
 
-func dnsTransactionDeadline(ctx context.Context) time.Time {
-	if deadline, ok := ctx.Deadline(); ok {
-		return deadline
+// dnsTransactionDeadline returns the earlier of the context deadline and the
+// end of timeout. The same absolute deadline is passed to TCP fallback, so a
+// truncated response cannot turn a bounded UDP transaction into an unbounded
+// stream read.
+func dnsTransactionDeadline(ctx context.Context, timeout time.Duration) time.Time {
+	deadline, ok := ctx.Deadline()
+	if timeout <= 0 {
+		if ok {
+			return deadline
+		}
+		timeout = dnsTransactionTimeout
 	}
-	// An absent request deadline still needs a finite DNS retransmission
-	// window. This same absolute deadline is passed to TCP fallback, so a
-	// truncated response cannot turn a bounded UDP transaction into an
-	// unbounded stream read.
-	return time.Now().Add(dnsRetransmissionInterval * dnsTransactionAttempts)
+	if limit := time.Now().Add(timeout); !ok || limit.Before(deadline) {
+		return limit
+	}
+	return deadline
 }
 
 func receiveDeadline(ctx context.Context, attempt int, transactionDeadline time.Time, attempts int) (time.Time, error) {
@@ -971,20 +986,14 @@ func receiveDeadline(ctx context.Context, attempt int, transactionDeadline time.
 		}
 		return time.Time{}, fmt.Errorf("DNS transaction budget exhausted")
 	}
-	deadline := time.Now().Add(dnsRetransmissionInterval)
+	transmissionsLeft := attempts - attempt
+	if transmissionsLeft <= 1 {
+		return transactionDeadline, nil
+	}
 	// Divide the remaining budget between this and the final possible
 	// transmission. This keeps retransmission inside the parent deadline.
-	transmissionsLeft := attempts - attempt
-	if transmissionsLeft > 1 {
-		share := remaining / time.Duration(transmissionsLeft)
-		if share < dnsRetransmissionInterval {
-			deadline = time.Now().Add(share)
-		}
-	}
-	if transactionDeadline.Before(deadline) {
-		deadline = transactionDeadline
-	}
-	return deadline, nil
+	share := remaining / time.Duration(transmissionsLeft)
+	return time.Now().Add(min(share, dnsRetransmissionInterval)), nil
 }
 
 func closeOnContext(ctx context.Context, conn net.Conn) func() {
@@ -1261,7 +1270,7 @@ func AuthorizeAddressAnswers(m *Message, question Question) ([]Record, error) {
 // RCodeName returns a stable name for ordinary and EDNS extended response
 // codes. Unknown values are retained as a numeric name.
 func RCodeName(code uint16) string {
-	names := map[uint16]string{0: "NoError", 1: "FormErr", 2: "ServFail", 3: "NXDomain", 4: "NotImp", 5: "Refused", 6: "YXDomain", 7: "YXRRSet", 8: "NXRRSet", 9: "NotAuth", 10: "NotZone", 11: "DSOTYPENI", 16: "BADSIG", 17: "BADKEY", 18: "BADTIME", 19: "BADMODE", 20: "BADNAME", 21: "BADALG", 22: "BADTRUNC", 23: "BADCOOKIE"}
+	names := map[uint16]string{0: "NoError", 1: "FormErr", 2: "ServFail", 3: "NXDomain", 4: "NotImp", 5: "Refused", 6: "YXDomain", 7: "YXRRSet", 8: "NXRRSet", 9: "NotAuth", 10: "NotZone", 11: "DSOTYPENI", 16: "BADVERS", 17: "BADKEY", 18: "BADTIME", 19: "BADMODE", 20: "BADNAME", 21: "BADALG", 22: "BADTRUNC", 23: "BADCOOKIE"}
 	if name, ok := names[code]; ok {
 		return name
 	}
@@ -1272,7 +1281,7 @@ func RCodeName(code uint16) string {
 // message decoder to an independently obtained RDATA slice.
 func ValidateRData(typ uint16, rdata []byte) error {
 	record := Record{Type: typ, RData: append([]byte(nil), rdata...)}
-	return decodeKnownRData(&record, rdata, 0, len(rdata), nil)
+	return decodeKnownRData(&record, rdata, 0, len(rdata))
 }
 
 // RecordAddress returns an address from an A or AAAA record.

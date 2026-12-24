@@ -562,6 +562,12 @@ connection. DoQ uses one verified QUIC connection per resolver operation and
 one bidirectional stream per DNS query. Hostname endpoints use a nonrecursive
 platform bootstrap and negotiate the standard `doq` ALPN.
 
+A UDP lookup sends the query again after one second and then waits for the rest
+of the `--timeout` or `--connect-timeout` budget. Without these options, a UDP
+lookup stops after five seconds. HTTPS/SVCB discovery over UDP never waits longer
+than five seconds. If a TCP or DoT server closes the connection early,
+`fetch` sends each unanswered query one more time on a new connection.
+
 ### `--inspect-dns`
 
 Inspect DNS resolution for the URL hostname only; no HTTP request is made.
@@ -578,7 +584,10 @@ display text.
 Without `--dns-server`, fetch queries the nameservers in the system resolver
 configuration (`/etc/resolv.conf`) directly, including on macOS, and reports
 the server(s) that actually answered. Direct queries do not apply macOS scoped,
-per-interface, VPN, or `/etc/resolver` routing. Where no usable resolver file
+per-interface, VPN, or `/etc/resolver` routing. If a nameserver does not answer,
+or answers with SERVFAIL, NOTIMP, or REFUSED, `fetch` queries the next one. The
+`timeout` option in `/etc/resolv.conf` limits the time for each nameserver, and
+the nameservers share the inspection timeout. Where no usable resolver file
 exists (notably Windows), or a name is available only from the hosts file, NSS,
 or mDNS, the platform resolver supplies A/AAAA records without TTLs. If direct
 DNS returned non-address records, they remain visible alongside platform

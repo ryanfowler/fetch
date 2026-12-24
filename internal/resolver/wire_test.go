@@ -359,3 +359,46 @@ func TestPadQuery(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeMessageAcceptsPointerIntoOpaqueRData(t *testing.T) {
+	// A server synthesizes the CNAME of a DNAME and compresses its target to
+	// the name inside the DNAME RDATA.
+	const dnsTypeDNAME = 39
+	question := Question{Name: mustName(t, "www.old.example"), Type: dnsTypeA, Class: 1}
+	newName := mustName(t, "new.example")
+	packet := responsePacket(nil, 1, question, []Record{
+		makeRecord(mustName(t, "old.example"), dnsTypeDNAME, mustWireName(t, newName)),
+	})
+	target := len(packet) - len(mustWireName(t, newName))
+	cname := append([]byte{3, 'w', 'w', 'w'}, 0xc0|byte(target>>8), byte(target))
+	address := makeRecord(mustName(t, "www.new.example"), dnsTypeA, []byte{192, 0, 2, 1})
+	for _, record := range []Record{makeRecord(question.Name, dnsTypeCNAME, cname), address} {
+		packet = append(packet, recordPacket(mustWireName(t, record.Owner), record.Type, record.RData)[12:]...)
+	}
+	binary.BigEndian.PutUint16(packet[6:8], 3)
+
+	message, err := DecodeResponse(packet, 1, question)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addrs, err := addressAnswers(message, question, dnsTypeA)
+	if err != nil || len(addrs) != 1 || addrs[0].String() != "192.0.2.1" {
+		t.Fatalf("addresses = %v, error = %v; want 192.0.2.1", addrs, err)
+	}
+}
+
+func TestRCodeNameUsesEDNSMeaning(t *testing.T) {
+	// BADSIG is also 16, but it occurs only inside a TSIG record.
+	if got := RCodeName(16); got != "BADVERS" {
+		t.Fatalf("RCodeName(16) = %q, want BADVERS", got)
+	}
+}
+
+func mustName(t *testing.T, value string) Name {
+	t.Helper()
+	name, err := ParseName(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
