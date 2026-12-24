@@ -21,6 +21,10 @@ func TestIsRetryableErrorConnectionEOF(t *testing.T) {
 		if !isRetryableError(err) {
 			t.Errorf("isRetryableError(%v) = false, want true", err)
 		}
+		decoderErr := fmt.Errorf("gzip: %w", cause)
+		if isRetryableError(decoderErr) {
+			t.Errorf("isRetryableError(%v) = true, want false", decoderErr)
+		}
 	}
 }
 
