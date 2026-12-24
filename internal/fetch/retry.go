@@ -745,6 +745,12 @@ func isRetryableError(err error) bool {
 	// every *url.Error (e.g. "exceeded maximum number of redirects") as
 	// retryable. Instead, evaluate the inner error on its own merits.
 	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		// A plain EOF from net/http means that the server dropped the
+		// connection before it completed the response headers. An EOF without a
+		// *url.Error can come from a response decoder, which is not transient.
+		if errors.Is(urlErr.Err, io.EOF) || errors.Is(urlErr.Err, io.ErrUnexpectedEOF) {
+			return true
+		}
 		return isRetryableError(urlErr.Err)
 	}
 
