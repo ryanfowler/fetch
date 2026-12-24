@@ -306,6 +306,7 @@ Features:
 
 - Streaming output line by line
 - Each line formatted as JSON
+- Duplicate object names are kept in their original order
 - LF and CRLF line endings are supported
 - Individual records are limited to 16 MiB
 
