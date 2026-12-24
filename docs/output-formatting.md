@@ -95,6 +95,8 @@ Features:
 
 - Proper indentation
 - Color-coded elements, attributes, and content
+- Whitespace is kept exactly in an element that has text together with other
+  elements, such as `<p>un<b>believ</b>able</p>`
 - Namespace prefixes, such as `soap:` in `<soap:Body>`, are kept
 - SVG images (`image/svg+xml`) are shown as XML text
 
@@ -149,7 +151,8 @@ Features:
 - Syntax highlighting
 - Embedded CSS handling
 - The text in `<pre>` and `<textarea>` is kept exactly, also in nested elements
-- Whitespace between inline elements is kept as one space
+- Whitespace between inline elements is kept as one space. No whitespace is added
+  in a line of text, also next to images, form inputs, and comments
 
 ```sh
 fetch example.com

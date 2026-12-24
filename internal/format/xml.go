@@ -32,14 +32,37 @@ func FormatXML(buf []byte, w *core.Printer) error {
 
 func formatXML(buf []byte, w *core.Printer) error {
 	dec := xml.NewDecoder(bytes.NewReader(buf))
+	mixed := mixedXMLElements(buf)
 
 	// RawToken keeps namespace prefixes, which Token replaces with URLs. It
 	// does not check that the tags match, so the stack does.
 	type element struct {
 		name     string
 		hasChild bool
+		verbatim bool // the whitespace in the element is content, not layout
 	}
 	var stack []element
+
+	// startChild and endChild put a child of the current element, or a token
+	// outside the root element, on a line of its own.
+	startChild := func() {
+		if len(stack) > 0 {
+			parent := &stack[len(stack)-1]
+			if parent.verbatim {
+				return
+			}
+			if !parent.hasChild {
+				w.WriteString("\n")
+			}
+			parent.hasChild = true
+		}
+		writeIndent(w, len(stack))
+	}
+	endChild := func() {
+		if len(stack) == 0 || !stack[len(stack)-1].verbatim {
+			w.WriteString("\n")
+		}
+	}
 	for {
 		tok, err := dec.RawToken()
 		if errors.Is(err, io.EOF) {
@@ -58,10 +81,7 @@ func formatXML(buf []byte, w *core.Printer) error {
 			if len(stack) >= core.MaxFormatterNestingDepth {
 				return core.LimitError{Subsystem: "XML nesting depth", Limit: core.MaxFormatterNestingDepth}
 			}
-			if len(stack) > 0 && !stack[len(stack)-1].hasChild {
-				w.WriteString("\n")
-			}
-			writeIndent(w, len(stack))
+			startChild()
 			w.WriteString("<")
 			name := xmlName(t.Name)
 			writeXMLTagName(w, name)
@@ -79,10 +99,9 @@ func formatXML(buf []byte, w *core.Printer) error {
 			}
 			w.WriteString(">")
 
-			if len(stack) > 0 {
-				stack[len(stack)-1].hasChild = true
-			}
-			stack = append(stack, element{name: name})
+			verbatim := mixed[0] || len(stack) > 0 && stack[len(stack)-1].verbatim
+			mixed = mixed[1:]
+			stack = append(stack, element{name: name, verbatim: verbatim})
 		case xml.EndElement:
 			name := xmlName(t.Name)
 			if len(stack) == 0 || stack[len(stack)-1].name != name {
@@ -97,30 +116,89 @@ func formatXML(buf []byte, w *core.Printer) error {
 
 			w.WriteString("</")
 			writeXMLTagName(w, name)
-			w.WriteString(">\n")
+			w.WriteString(">")
+			endChild()
 		case xml.CharData:
-			text := bytes.TrimSpace(t)
+			text := []byte(t)
+			if len(stack) == 0 || !stack[len(stack)-1].verbatim {
+				text = trimXMLSpace(text)
+			}
 			if len(text) > 0 {
 				writeXMLText(w, text)
 			}
 		case xml.Comment:
-			writeIndent(w, len(stack))
+			startChild()
 			w.WriteString("<!--")
 			writeXMLComment(w, t)
-			w.WriteString("-->\n")
+			w.WriteString("-->")
+			endChild()
 		case xml.ProcInst:
-			writeIndent(w, len(stack))
+			startChild()
 			w.WriteString("<?")
 			writeXMLTagName(w, t.Target)
 			writeXMLProcInst(w, t.Inst)
-			w.WriteString("?>\n")
+			w.WriteString("?>")
+			endChild()
 		case xml.Directive:
-			writeIndent(w, len(stack))
+			startChild()
 			w.WriteString("<!")
 			writeXMLDirective(w, t)
-			w.WriteString(">\n")
+			w.WriteString(">")
+			endChild()
 		}
 	}
+}
+
+// mixedXMLElements reports, for each element in document order, whether it has
+// text together with other content. A line break or an indent in such an element
+// would change its text, as in "un<b>believ</b>able". The result has an entry
+// for each element that formatXML can reach before it returns an error.
+func mixedXMLElements(buf []byte) []bool {
+	type element struct {
+		index    int
+		children int
+		hasText  bool
+	}
+	var mixed []bool
+	var stack []element
+	dec := xml.NewDecoder(bytes.NewReader(buf))
+	for {
+		tok, err := dec.RawToken()
+		if err != nil {
+			return mixed
+		}
+		if _, ok := tok.(xml.EndElement); ok {
+			if len(stack) == 0 {
+				return mixed
+			}
+			stack = stack[:len(stack)-1]
+			continue
+		}
+
+		if len(stack) > 0 {
+			parent := &stack[len(stack)-1]
+			parent.children++
+			if text, ok := tok.(xml.CharData); ok && len(trimXMLSpace(text)) > 0 {
+				parent.hasText = true
+			}
+			mixed[parent.index] = parent.hasText && parent.children > 1
+		}
+		if _, ok := tok.(xml.StartElement); ok {
+			stack = append(stack, element{index: len(mixed)})
+			mixed = append(mixed, false)
+			if len(stack) > core.MaxFormatterNestingDepth {
+				return mixed
+			}
+		}
+	}
+}
+
+// trimXMLSpace removes the whitespace that can be layout. Other characters,
+// such as a no-break space, are content. The decoder changes a carriage return
+// in the source to a newline, so one in text comes from a reference such as
+// "&#13;" and is content too.
+func trimXMLSpace(text []byte) []byte {
+	return bytes.Trim(text, " \t\n")
 }
 
 // xmlName returns the name as it is in the source. The decoder splits it at
@@ -181,39 +259,46 @@ func writeXMLComment(p *core.Printer, b []byte) {
 	p.Reset()
 }
 
-var equalChar = []byte("=")
-var quoteChar = []byte("\"")
-
+// writeXMLProcInst writes the data of a processing instruction as it is in the
+// source. It highlights the data that has the form of attributes.
 func writeXMLProcInst(p *core.Printer, inst []byte) {
-	// This isn't perfect, but should work in most cases. This will break
-	// when a field contains whitespace.
-	for pair := range bytes.FieldsSeq(inst) {
+	if len(inst) > 0 {
 		p.WriteString(" ")
+	}
+	writeColor := func(color core.Sequence, text []byte) {
+		if len(text) > 0 {
+			p.Set(color)
+			p.WriteUntrusted(text)
+			p.Reset()
+		}
+	}
+	for len(inst) > 0 {
+		rest := bytes.TrimLeft(inst, " \t\r\n")
+		p.WriteUntrusted(inst[:len(inst)-len(rest)])
 
-		key, val, ok := bytes.Cut(pair, equalChar)
-		p.Set(core.Cyan)
-		p.WriteUntrusted(key)
-		p.Reset()
+		end := bytes.IndexAny(rest, " \t\r\n=")
+		if end < 0 {
+			end = len(rest)
+		}
+		writeColor(core.Cyan, rest[:end])
+		inst = rest[end:]
+		if len(inst) == 0 || inst[0] != '=' {
+			continue
+		}
+		p.WriteString("=")
+		inst = inst[1:]
+		if len(inst) == 0 || inst[0] != '"' && inst[0] != '\'' {
+			continue
+		}
+		quote := inst[:1]
+		value, after, ok := bytes.Cut(inst[1:], quote)
 		if !ok {
 			continue
 		}
-
-		p.WriteString("=")
-		val, ok = bytes.CutPrefix(val, quoteChar)
-		if ok {
-			p.Write(quoteChar)
-			val, ok = bytes.CutSuffix(val, quoteChar)
-			if ok {
-				p.Set(core.Green)
-				p.WriteUntrusted(val)
-				p.Reset()
-				p.Write(quoteChar)
-				continue
-			}
-		}
-		p.Set(core.Cyan)
-		p.WriteUntrusted(val)
-		p.Reset()
+		p.Write(quote)
+		writeColor(core.Green, value)
+		p.Write(quote)
+		inst = after
 	}
 }
 

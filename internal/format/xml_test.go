@@ -199,7 +199,7 @@ func TestFormatXMLNamespacesAndText(t *testing.T) {
 	want := `<s:Envelope xmlns="urn:d" xmlns:s="urn:s">
   <s:Body s:id="1" id="2">
     <m xml:lang="en" t="a&#xA;b">line 1
-	line 2</m>
+	line 2&#xD;</m>
   </s:Body>
 </s:Envelope>
 `
@@ -209,6 +209,72 @@ func TestFormatXMLNamespacesAndText(t *testing.T) {
 	}
 	if got := string(p.Bytes()); got != want {
 		t.Fatalf("FormatXML() = %q, want %q", got, want)
+	}
+}
+
+func TestFormatXMLKeepsWhitespaceThatIsContent(t *testing.T) {
+	tests := []struct{ name, input, want string }{
+		{
+			"text with elements",
+			"<r><p>un<b>believ</b>able <i>x</i>\n <i>y</i></p><q><z/></q></r>",
+			"<r>\n  <p>un<b>believ</b>able <i>x</i>\n <i>y</i></p>\n  <q>\n    <z></z>\n  </q>\n</r>\n",
+		},
+		{
+			"element without text in an element with text",
+			"<p>a<b><i>b</i><i>c</i></b></p>",
+			"<p>a<b><i>b</i><i>c</i></b></p>\n",
+		},
+		{
+			"text after the child elements",
+			"<p><b/> <i/> a</p>",
+			"<p><b></b> <i></i> a</p>\n",
+		},
+		{
+			"text with a comment and an instruction",
+			"<p>a<!--c-->b<?t d?>c</p>",
+			"<p>a<!--c-->b<?t d?>c</p>\n",
+		},
+		{
+			"text with CDATA",
+			"<p>a<![CDATA[ b ]]>c</p>",
+			"<p>a b c</p>\n",
+		},
+		{
+			"no text",
+			"<r> <!--c--> <a/>\n<?t d?> </r>",
+			"<r>\n  <!--c-->\n  <a></a>\n  <?t d?>\n</r>\n",
+		},
+		{
+			"layout around the text of an element",
+			"<r><a>\n\tx y\n</a></r>",
+			"<r>\n  <a>x y</a>\n</r>\n",
+		},
+		{
+			"no-break space and referenced carriage return",
+			"<r><a>\u00a0</a><b> &#13;x&#160; </b></r>",
+			"<r>\n  <a>\u00a0</a>\n  <b>&#xD;x\u00a0</b>\n</r>\n",
+		},
+		{
+			"processing instruction",
+			"<?a  b=\"x  y\"\n c='1  \"2\"' = d  e=f \"g  h?><r/>",
+			"<?a b=\"x  y\"\n c='1  \"2\"' = d  e=f \"g  h?>\n<r></r>\n",
+		},
+		{
+			"processing instruction without data",
+			"<?a?><r/>",
+			"<?a?>\n<r></r>\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := core.TestPrinter(false)
+			if err := FormatXML([]byte(tt.input), p); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(p.Bytes()); got != tt.want {
+				t.Errorf("FormatXML() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
