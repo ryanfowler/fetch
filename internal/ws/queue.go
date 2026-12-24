@@ -46,6 +46,8 @@ func newMessageQueue() *messageQueue {
 	}
 }
 
+// C returns the queued messages. The receiver of a message must pass it to
+// done, which returns its bytes to the budget.
 func (q *messageQueue) C() <-chan wsMessage { return q.items }
 
 func (q *messageQueue) push(ctx context.Context, msg wsMessage) error {
@@ -74,10 +76,8 @@ func (q *messageQueue) push(ctx context.Context, msg wsMessage) error {
 	}
 }
 
-func (q *messageQueue) pop() wsMessage {
-	msg := <-q.items
+func (q *messageQueue) done(msg wsMessage) {
 	q.release(queueChunks(len(msg.data)))
-	return msg
 }
 
 func (q *messageQueue) release(n int) {

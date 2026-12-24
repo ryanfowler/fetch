@@ -1126,8 +1126,8 @@ func TestMessageQueueUsesByteBudget(t *testing.T) {
 	if got := q.bytes(); got > interactiveQueueBytes {
 		t.Fatalf("queue bytes = %d, want <= %d", got, interactiveQueueBytes)
 	}
-	q.pop()
-	q.pop()
+	q.done(<-q.C())
+	q.done(<-q.C())
 	if got := q.bytes(); got != 0 {
 		t.Fatalf("queue bytes after pop = %d, want 0", got)
 	}

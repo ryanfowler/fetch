@@ -48,6 +48,8 @@ If the server closes the connection, `fetch` stops reading stdin and does not se
 
 When stdin/stdout/stderr are terminals, `fetch` opens an interactive prompt. Type a message and press Enter to send it. Empty entries are valid messages. Ctrl+D performs a normal close handshake; Ctrl+C cancels the connection. Interactive history is byte-bounded.
 
+You can enter or paste more messages while `fetch` sends a message. `fetch` queues up to 16 MiB of messages and sends them in order. If a send fails, `fetch` discards the queued messages and shows the number of discarded messages in the status line. Ctrl+D closes the connection after all messages are sent.
+
 With `-d @-` or `--json @-`, the initial message is read from stdin. The prompt would read the same terminal, so `auto` does not open the prompt when the message comes from stdin, and `on` returns an error before `fetch` connects. On a terminal, type the message, press Enter, and then press Ctrl+D to send it. `fetch` then prints the server messages.
 
 Control this behavior with `--ws-interactive`:

@@ -28,6 +28,10 @@ const (
 	// so a peer cannot make an interactive session retain many large frames.
 	maxHistoryBytes = 1 << 20
 	maxPendingInput = 4 * readBufSize
+	// Messages wait here while another message is sent. The overhead bounds
+	// the number of empty messages.
+	maxQueuedSendBytes     = core.MaxWebSocketInteractiveEntry
+	queuedSendMessageBytes = 64
 )
 
 var promptWidth = runewidth.StringWidth(promptStr)
@@ -135,10 +139,47 @@ func runInteractive(ctx context.Context, cfg Config) error {
 		im.startSend(ctx, sendResult{typ: initialType, data: initialData, initial: true})
 	}
 
+	// The user can type before the UI is ready. Handle that input now.
+	pending = im.handleInput(ctx, pending)
+
+	// render shows a received message. done is true when the connection
+	// reader has ended the session.
+	render := func(msg wsMessage) (done bool, err error) {
+		msgQueue.done(msg)
+		if msg.err != nil {
+			im.teardownScreen()
+			cancel()
+			return true, handleReadErr(msg.err)
+		}
+		switch msg.typ {
+		case websocket.MessageText:
+			im.renderReceivedMessage(msg.data)
+		case websocket.MessageBinary:
+			im.renderBinaryIndicator(len(msg.data))
+		}
+		return false, nil
+	}
+
 	var inputSource <-chan []byte = inputCh
 	var inputError <-chan error = inputErr
 	var closeDone <-chan error
 	for {
+		if !im.sending && closeDone == nil {
+			if len(im.queued) > 0 {
+				// Show the messages that arrived during the last write.
+				// Otherwise a peer that waits for its replies to be read
+				// could stop reading the queued messages.
+				for range len(msgQueue.C()) {
+					if done, err := render(<-msgQueue.C()); done {
+						return err
+					}
+				}
+				im.sendNext(ctx)
+			} else if im.localEOF {
+				closeDone = startNormalClose(cfg.Conn)
+			}
+		}
+
 		// Do not show received messages while a write runs. A reply must
 		// not appear above the message that caused it. The queue applies
 		// backpressure meanwhile.
@@ -164,28 +205,15 @@ func runInteractive(ctx context.Context, cfg Config) error {
 				}
 				pending = im.handleInput(ctx, pending)
 			}
-			if im.localEOF && closeDone == nil {
-				if im.sending {
-					// Close after the write. Ctrl+C still ends the
-					// session if the peer never reads the message.
-					im.setStatus("closing after the message is sent")
-				} else {
-					closeDone = startNormalClose(cfg.Conn)
-				}
+			if im.localEOF && im.sending {
+				// Close after all writes. Ctrl+C still ends the session
+				// if the peer never reads the messages.
+				im.setStatus("closing after the message is sent")
 			}
 
-		case <-received:
-			msg := msgQueue.pop()
-			if msg.err != nil {
-				im.teardownScreen()
-				cancel()
-				return handleReadErr(msg.err)
-			}
-			switch msg.typ {
-			case websocket.MessageText:
-				im.renderReceivedMessage(msg.data)
-			case websocket.MessageBinary:
-				im.renderBinaryIndicator(len(msg.data))
+		case msg := <-received:
+			if done, err := render(msg); done {
+				return err
 			}
 
 		case result := <-im.sendDone:
@@ -194,9 +222,6 @@ func runInteractive(ctx context.Context, cfg Config) error {
 				cancel()
 				_ = cfg.Conn.CloseNow()
 				return err
-			}
-			if im.localEOF && closeDone == nil {
-				closeDone = startNormalClose(cfg.Conn)
 			}
 
 		case <-resizeCh:
@@ -298,6 +323,10 @@ type interactiveMode struct {
 	// of that write.
 	sending  bool
 	sendDone chan sendResult
+	// queued holds the messages that the user entered during a write, in
+	// order. queuedBytes is their accounted size.
+	queued      []string
+	queuedBytes int64
 }
 
 // sendResult describes one interactive WebSocket write and its result.
@@ -886,10 +915,11 @@ func (im *interactiveMode) sendMessage(ctx context.Context) {
 		im.mu.Unlock()
 		return
 	}
-	if im.sending {
+	queuedBytes := im.queuedBytes + int64(im.editor.byteLen) + queuedSendMessageBytes
+	if im.sending && len(im.queued) > 0 && queuedBytes > maxQueuedSendBytes {
 		// Keep the text in the editor. The user can press Enter again when
-		// the previous write has finished.
-		im.status = "previous message is still sending"
+		// the previous writes have finished.
+		im.status = "send queue is full"
 		im.drawStatusLocked()
 		im.mu.Unlock()
 		return
@@ -902,8 +932,28 @@ func (im *interactiveMode) sendMessage(ctx context.Context) {
 	}
 	text := im.editor.submit()
 	im.drawInputLineLocked()
+	if im.sending {
+		im.queued = append(im.queued, text)
+		im.queuedBytes = queuedBytes
+		im.status = fmt.Sprintf("previous message is still sending; queued: %d", len(im.queued))
+		im.drawStatusLocked()
+		im.mu.Unlock()
+		return
+	}
 	im.mu.Unlock()
+	im.sendText(ctx, text)
+}
 
+// sendNext sends the oldest queued message.
+func (im *interactiveMode) sendNext(ctx context.Context) {
+	text := im.queued[0]
+	im.queued[0] = ""
+	im.queued = im.queued[1:]
+	im.queuedBytes -= int64(len(text)) + queuedSendMessageBytes
+	im.sendText(ctx, text)
+}
+
+func (im *interactiveMode) sendText(ctx context.Context, text string) {
 	// An empty entry is a valid interactive text message. This also keeps
 	// interactive input consistent with empty piped lines.
 	data := []byte(text)
@@ -941,12 +991,19 @@ func (im *interactiveMode) finishSend(result sendResult) error {
 			return initialWriteError(result.err)
 		}
 		im.mu.Lock()
+		// A write error on the connection is permanent, so the queued messages
+		// cannot be sent either.
+		discarded := len(im.queued)
+		im.queued, im.queuedBytes = nil, 0
 		if len(im.editor.buf) == 0 {
 			// Restore the text so the user doesn't lose their input.
-			im.status = "send failed: " + result.err.Error()
 			im.editor.setText(result.text)
 		} else {
-			im.status = "send failed, message discarded: " + result.err.Error()
+			discarded++
+		}
+		im.status = "send failed: " + result.err.Error()
+		if discarded > 0 {
+			im.status = fmt.Sprintf("send failed, messages discarded: %d: %s", discarded, result.err)
 		}
 		im.drawStatusLocked()
 		im.drawInputLineLocked()
@@ -954,7 +1011,11 @@ func (im *interactiveMode) finishSend(result sendResult) error {
 		return nil
 	}
 	if !result.initial {
-		im.setStatus(fmt.Sprintf("sent %d bytes", len(result.data)))
+		status := fmt.Sprintf("sent %d bytes", len(result.data))
+		if len(im.queued) > 0 {
+			status += fmt.Sprintf("; queued: %d", len(im.queued))
+		}
+		im.setStatus(status)
 	}
 	if result.typ == websocket.MessageBinary {
 		im.renderSentBinaryIndicator(len(result.data))
