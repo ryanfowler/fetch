@@ -560,7 +560,9 @@ traffic. Address candidates use Happy Eyeballs while preserving resolver
 family preference. TCP and DoT queries use one operation-scoped pipelined
 connection. DoQ uses one verified QUIC connection per resolver operation and
 one bidirectional stream per DNS query. Hostname endpoints use a nonrecursive
-platform bootstrap and negotiate the standard `doq` ALPN.
+platform bootstrap and negotiate the standard `doq` ALPN. `fetch` does not send
+an IP address in the URL to the resolver. This includes an IPv6 address with a
+zone, such as `http://[fe80::1%25eth0]/`.
 
 ### `--inspect-dns`
 

@@ -104,6 +104,29 @@ func TestResolveAddressFamiliesReportsFailureOverNODATA(t *testing.T) {
 	}
 }
 
+func TestResolverDoesNotQueryIPLiterals(t *testing.T) {
+	// A query to this endpoint fails, so success proves that no query was sent.
+	endpoint, err := ParseEndpoint("tcp://127.0.0.1:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := New(Config{
+		Endpoint: endpoint,
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("unexpected DNS query")
+		},
+	})
+	for _, host := range []string{"192.0.2.1", "2001:db8::1", "fe80::1%eth0"} {
+		addrs, err := resolver.LookupIPAddr(context.Background(), host)
+		if err != nil || len(addrs) != 1 || addrs[0].String() != host {
+			t.Errorf("LookupIPAddr(%q) = %v, %v", host, addrs, err)
+		}
+		if _, err := resolver.DiscoverHTTPS(context.Background(), host, 443, nil); DiscoveryFailure(err) != DiscoveryFailureNODATA {
+			t.Errorf("DiscoverHTTPS(%q) error = %v, want NODATA", host, err)
+		}
+	}
+}
+
 func TestResolverSystemLookupDeduplicatesAndInterleavesCandidates(t *testing.T) {
 	lookup := func(context.Context, string) ([]net.IPAddr, error) {
 		return []net.IPAddr{
