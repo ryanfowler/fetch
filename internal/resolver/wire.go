@@ -301,9 +301,8 @@ func DecodeMessage(packet []byte) (*Message, error) {
 	m.Authorities = make([]Record, 0, counts[2])
 	m.Additionals = make([]Record, 0, counts[3])
 	off := 12
-	boundaries := make(map[int]struct{}, total)
 	for i := 0; i < int(counts[0]); i++ {
-		name, next, err := decodeNameWithBoundaries(packet, off, boundaries)
+		name, next, err := decodeName(packet, off)
 		if err != nil {
 			return nil, fmt.Errorf("question %d name: %w", i, err)
 		}
@@ -322,7 +321,7 @@ func DecodeMessage(packet []byte) (*Message, error) {
 	}
 	for si, section := range sections {
 		for i := 0; i < int(section.count); i++ {
-			record, next, err := decodeRecord(packet, off, boundaries)
+			record, next, err := decodeRecord(packet, off)
 			if err == nil && record.Type == dnsTypeOPT {
 				if si != 2 {
 					err = errors.New("OPT record is not in the additional section")
@@ -358,8 +357,8 @@ func DecodeMessage(packet []byte) (*Message, error) {
 	return m, nil
 }
 
-func decodeRecord(packet []byte, off int, boundaries map[int]struct{}) (Record, int, error) {
-	name, next, err := decodeNameWithBoundaries(packet, off, boundaries)
+func decodeRecord(packet []byte, off int) (Record, int, error) {
+	name, next, err := decodeName(packet, off)
 	if err != nil {
 		return Record{}, 0, fmt.Errorf("owner name: %w", err)
 	}
@@ -375,15 +374,15 @@ func decodeRecord(packet []byte, off int, boundaries map[int]struct{}) (Record, 
 	}
 	end := off + rdlen
 	record.RData = append([]byte(nil), packet[off:end]...)
-	if err := decodeKnownRData(&record, packet, off, end, boundaries); err != nil {
+	if err := decodeKnownRData(&record, packet, off, end); err != nil {
 		return Record{}, 0, err
 	}
 	return record, end, nil
 }
 
-func decodeKnownRData(record *Record, packet []byte, start, end int, boundaries map[int]struct{}) error {
+func decodeKnownRData(record *Record, packet []byte, start, end int) error {
 	name := func(at int) (*Name, int, error) {
-		n, next, err := decodeNameWithBoundaries(packet, at, boundaries)
+		n, next, err := decodeName(packet, at)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -529,16 +528,13 @@ func decodeKnownRData(record *Record, packet []byte, start, end int, boundaries 
 	return nil
 }
 
+// decodeName decodes the name at off and returns the offset after it. A
+// compression pointer may target any earlier offset, because a server may
+// point into the RDATA of a type that this package does not decode, such as
+// DNAME. The jump, label, and size limits bound the work.
 func decodeName(packet []byte, off int) (Name, int, error) {
-	return decodeNameWithBoundaries(packet, off, nil)
-}
-
-func decodeNameWithBoundaries(packet []byte, off int, boundaries map[int]struct{}) (Name, int, error) {
 	if off < 0 || off >= len(packet) {
 		return Name{}, 0, errors.New("DNS name offset is outside packet")
-	}
-	if boundaries != nil {
-		boundaries[off] = struct{}{}
 	}
 	labels := make([][]byte, 0, 4)
 	cursor, next, jumps, wireSize := off, off, 0, 1
@@ -551,9 +547,6 @@ func decodeNameWithBoundaries(packet []byte, off int, boundaries map[int]struct{
 		ln := packet[cursor]
 		switch {
 		case ln == 0:
-			if boundaries != nil {
-				boundaries[cursor] = struct{}{}
-			}
 			if !jumped {
 				next = cursor + 1
 			}
@@ -569,11 +562,6 @@ func decodeNameWithBoundaries(packet []byte, off int, boundaries map[int]struct{
 			target := int(ln&0x3f)<<8 | int(packet[cursor+1])
 			if target >= cursor {
 				return Name{}, 0, errors.New("DNS compression pointer points forward")
-			}
-			if boundaries != nil {
-				if _, ok := boundaries[target]; !ok {
-					return Name{}, 0, errors.New("DNS compression pointer targets a non-label boundary")
-				}
 			}
 			if _, ok := seen[target]; ok {
 				return Name{}, 0, errors.New("DNS compression pointer loop")
@@ -591,9 +579,6 @@ func decodeNameWithBoundaries(packet []byte, off int, boundaries map[int]struct{
 		case ln&0xc0 != 0:
 			return Name{}, 0, errors.New("DNS name uses an invalid label type")
 		default:
-			if boundaries != nil {
-				boundaries[cursor] = struct{}{}
-			}
 			if ln > maxDNSLabelBytes || cursor+1+int(ln) > len(packet) {
 				return Name{}, 0, errors.New("DNS label exceeds packet bounds")
 			}
@@ -1261,7 +1246,7 @@ func AuthorizeAddressAnswers(m *Message, question Question) ([]Record, error) {
 // RCodeName returns a stable name for ordinary and EDNS extended response
 // codes. Unknown values are retained as a numeric name.
 func RCodeName(code uint16) string {
-	names := map[uint16]string{0: "NoError", 1: "FormErr", 2: "ServFail", 3: "NXDomain", 4: "NotImp", 5: "Refused", 6: "YXDomain", 7: "YXRRSet", 8: "NXRRSet", 9: "NotAuth", 10: "NotZone", 11: "DSOTYPENI", 16: "BADSIG", 17: "BADKEY", 18: "BADTIME", 19: "BADMODE", 20: "BADNAME", 21: "BADALG", 22: "BADTRUNC", 23: "BADCOOKIE"}
+	names := map[uint16]string{0: "NoError", 1: "FormErr", 2: "ServFail", 3: "NXDomain", 4: "NotImp", 5: "Refused", 6: "YXDomain", 7: "YXRRSet", 8: "NXRRSet", 9: "NotAuth", 10: "NotZone", 11: "DSOTYPENI", 16: "BADVERS", 17: "BADKEY", 18: "BADTIME", 19: "BADMODE", 20: "BADNAME", 21: "BADALG", 22: "BADTRUNC", 23: "BADCOOKIE"}
 	if name, ok := names[code]; ok {
 		return name
 	}
@@ -1272,7 +1257,7 @@ func RCodeName(code uint16) string {
 // message decoder to an independently obtained RDATA slice.
 func ValidateRData(typ uint16, rdata []byte) error {
 	record := Record{Type: typ, RData: append([]byte(nil), rdata...)}
-	return decodeKnownRData(&record, rdata, 0, len(rdata), nil)
+	return decodeKnownRData(&record, rdata, 0, len(rdata))
 }
 
 // RecordAddress returns an address from an A or AAAA record.
