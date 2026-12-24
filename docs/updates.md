@@ -16,7 +16,8 @@ curl -fsSL https://raw.githubusercontent.com/ryanfowler/fetch/main/install.sh | 
 Set `FETCH_INSTALL_DIR` to choose an installation directory. The installer
 rejects target symlinks and directories, archives with unexpected entries, and
 partial or invalid binaries. It uses `/usr/local/bin` when writable and then
-`~/.local/bin`. Windows users can use a release archive or `fetch --update`.
+`~/.local/bin`. If it creates the directory, the directory is not writable by
+its group or by other users. Windows users can use a release archive or `fetch --update`.
 
 To build from source:
 
