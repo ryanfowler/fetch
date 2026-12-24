@@ -103,7 +103,7 @@ func (t *cssTokenizer) next() cssToken {
 	}
 
 	// Identifier or function
-	if isIdentStart(c) || c == '-' || c == '_' {
+	if isIdentStart(c) || c == '-' || t.atEscape() {
 		return t.scanIdentOrFunction()
 	}
 
@@ -124,6 +124,52 @@ func (t *cssTokenizer) consumeWhitespace() bool {
 		}
 	}
 	return found
+}
+
+// atEscape reports whether an escape, such as "\:" or "\31 ", starts here.
+func (t *cssTokenizer) atEscape() bool {
+	if t.peek() != '\\' || t.pos+1 >= len(t.input) {
+		return false
+	}
+	next := t.peekN(1)
+	return next != '\n' && next != '\r' && next != '\f'
+}
+
+// consumeIdent consumes identifier characters and escapes, which can stand
+// for any character, as in ".w-\[10px\]" or ".sm\:flex".
+func (t *cssTokenizer) consumeIdent() {
+	for t.pos < len(t.input) {
+		if t.atEscape() {
+			t.consumeEscape()
+		} else if isIdentChar(t.peek()) {
+			t.advance()
+		} else {
+			return
+		}
+	}
+}
+
+// consumeEscape consumes a backslash and either one character or up to six
+// hexadecimal digits. One whitespace character after the digits is part of
+// the escape, not a descendant combinator.
+func (t *cssTokenizer) consumeEscape() {
+	t.advance() // consume backslash
+	if !isHexDigit(t.peek()) {
+		t.advance()
+		return
+	}
+	for n := 0; n < 6 && isHexDigit(t.peek()); n++ {
+		t.advance()
+	}
+	switch t.peek() {
+	case ' ', '\t', '\n', '\f':
+		t.advance()
+	case '\r':
+		t.advance()
+		if t.peek() == '\n' {
+			t.advance()
+		}
+	}
 }
 
 func (t *cssTokenizer) scanComment() cssToken {
@@ -174,14 +220,7 @@ func (t *cssTokenizer) scanAtKeyword() cssToken {
 	start := t.pos
 	t.advance() // consume @
 
-	for t.pos < len(t.input) {
-		c := t.peek()
-		if isIdentChar(c) {
-			t.advance()
-		} else {
-			break
-		}
-	}
+	t.consumeIdent()
 
 	return cssToken{typ: cssTokenAtKeyword, value: string(t.input[start:t.pos])}
 }
@@ -190,14 +229,7 @@ func (t *cssTokenizer) scanHash() cssToken {
 	start := t.pos
 	t.advance() // consume #
 
-	for t.pos < len(t.input) {
-		c := t.peek()
-		if isIdentChar(c) {
-			t.advance()
-		} else {
-			break
-		}
-	}
+	t.consumeIdent()
 
 	return cssToken{typ: cssTokenHash, value: string(t.input[start:t.pos])}
 }
@@ -228,9 +260,7 @@ func (t *cssTokenizer) scanNumber() cssToken {
 		if t.peek() == '%' {
 			t.advance()
 		} else {
-			for t.pos < len(t.input) && isIdentChar(t.peek()) {
-				t.advance()
-			}
+			t.consumeIdent()
 		}
 		return cssToken{typ: cssTokenDimension, value: string(t.input[start:t.pos])}
 	}
@@ -246,14 +276,7 @@ func (t *cssTokenizer) scanIdentOrFunction() cssToken {
 		t.advance()
 	}
 
-	for t.pos < len(t.input) {
-		c := t.peek()
-		if isIdentChar(c) {
-			t.advance()
-		} else {
-			break
-		}
-	}
+	t.consumeIdent()
 
 	value := string(t.input[start:t.pos])
 
@@ -299,6 +322,10 @@ func (t *cssTokenizer) scanUnquotedURL(start int) (cssToken, bool) {
 
 func isDigit(c byte) bool {
 	return c >= '0' && c <= '9'
+}
+
+func isHexDigit(c byte) bool {
+	return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
 func isIdentStart(c byte) bool {
@@ -760,6 +787,11 @@ func (f *cssFormatter) formatSelector() {
 				continue
 			}
 			if f.current.value == "[" {
+				// "div [a]" (a descendant combinator) and "div[a]" are
+				// different selectors.
+				if needSpace {
+					f.printer.WriteString(" ")
+				}
 				bracketDepth++
 				f.printer.Set(core.Bold)
 				f.printer.Set(core.Blue)
@@ -776,7 +808,7 @@ func (f *cssFormatter) formatSelector() {
 				f.printer.WriteString("]")
 				f.printer.Reset()
 				f.advance()
-				needSpace = true
+				needSpace = false
 				continue
 			}
 			if f.current.value == "," {
