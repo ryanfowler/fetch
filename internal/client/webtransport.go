@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"net"
 	"net/http/httptrace"
+	"net/url"
 	"strconv"
-	"strings"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -50,11 +50,9 @@ func (c *Client) NewWebTransport(protocols []string) (*webtransport.Transport, e
 func (c *Client) webTransportDial(ctx context.Context, addr string, tlsCfg *tls.Config, qcfg *quic.Config) (*quic.Conn, error) {
 	connectCtx, cancel := connectContext(ctx, c.connectTimeout, "DNS/QUIC/TLS connect")
 	defer cancel()
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		host, port = strings.Trim(host, "[]"), "443"
-		host = strings.ReplaceAll(host, "%25", "%")
-	}
+	// addr is the host part of the session URL, which can omit the port.
+	origin := &url.URL{Scheme: "https", Host: addr}
+	host, port := origin.Hostname(), originPort(origin)
 	trace := httptrace.ContextClientTrace(connectCtx)
 	if trace != nil && trace.DNSStart != nil {
 		trace.DNSStart(httptrace.DNSStartInfo{Host: host})
