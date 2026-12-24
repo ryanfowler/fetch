@@ -2378,7 +2378,7 @@ func contentEncodingDecoders(h http.Header) ([]namedResponseBodyDecoder, bool, e
 			decoders = append(decoders, namedResponseBodyDecoder{
 				name: "br",
 				decoder: func(rc io.ReadCloser) (io.ReadCloser, error) {
-					return &brotliReader{ReadCloser: io.NopCloser(brotli.NewReader(rc)), c: rc}, nil
+					return newBrotliReader(rc), nil
 				},
 			})
 		case "gzip":
@@ -2433,7 +2433,7 @@ func contentEncodingDecodersForPolicy(h http.Header, allowed map[string]bool) ([
 			decoders = append(decoders, namedResponseBodyDecoder{
 				name: "br",
 				decoder: func(rc io.ReadCloser) (io.ReadCloser, error) {
-					return &brotliReader{ReadCloser: io.NopCloser(brotli.NewReader(rc)), c: rc}, nil
+					return newBrotliReader(rc), nil
 				},
 			})
 		case "gzip":
@@ -2572,18 +2572,38 @@ func encodingRequested(r *http.Request) bool {
 	return ok && v
 }
 
+// brotliReader decodes a Brotli stream. An empty stream decodes to an empty
+// body, because servers send Content-Encoding on responses without content.
 type brotliReader struct {
-	io.ReadCloser
-	c io.Closer
+	src     io.ReadCloser
+	decoder *brotli.Reader // nil until the first byte of src arrives.
+	err     error
+}
+
+func newBrotliReader(rc io.ReadCloser) io.ReadCloser {
+	return &brotliReader{src: rc}
+}
+
+func (r *brotliReader) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.decoder == nil {
+		var first [1]byte
+		if _, err := io.ReadFull(r.src, first[:]); err != nil {
+			r.err = err
+			return 0, err
+		}
+		r.decoder = brotli.NewReader(io.MultiReader(bytes.NewReader(first[:]), r.src))
+	}
+	return r.decoder.Read(p)
 }
 
 func (r *brotliReader) Close() error {
-	err := r.ReadCloser.Close()
-	err2 := r.c.Close()
-	if err != nil {
-		return err
-	}
-	return err2
+	return r.src.Close()
 }
 
 type gzipReader struct {
@@ -2592,9 +2612,15 @@ type gzipReader struct {
 }
 
 // newGZIPReader returns a new io.ReadCloser that automatically decodes the
-// gzipped data.
-func newGZIPReader(rc io.ReadCloser) (*gzipReader, error) {
+// gzipped data. An empty stream decodes to an empty body, because servers send
+// Content-Encoding on responses without content.
+func newGZIPReader(rc io.ReadCloser) (io.ReadCloser, error) {
 	gr, err := gzip.NewReader(rc)
+	if err == io.EOF {
+		// The header reader returns io.EOF only when it read no bytes. A partial
+		// header returns io.ErrUnexpectedEOF.
+		return rc, nil
+	}
 	if err != nil {
 		return nil, err
 	}
