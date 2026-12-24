@@ -3,10 +3,13 @@ package proto
 import (
 	"encoding/json/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 func TestJSONToProtobuf(t *testing.T) {
@@ -401,4 +404,56 @@ func buildNameOnlyProtobuf(name string) []byte {
 	buf = protowire.AppendTag(buf, 2, protowire.BytesType)
 	buf = protowire.AppendString(buf, name)
 	return buf
+}
+
+func TestMessageLookupFindsAnyTypes(t *testing.T) {
+	stringType := descriptorpb.FieldDescriptorProto_TYPE_STRING
+	load := func(message string) *Schema {
+		schema, err := LoadFromDescriptorSet(&descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{{
+			Name: proto.String(message + ".proto"), Package: proto.String("test"), Syntax: proto.String("proto3"),
+			MessageType: []*descriptorpb.DescriptorProto{{
+				Name:  proto.String(message),
+				Field: []*descriptorpb.FieldDescriptorProto{{Name: proto.String("value"), Number: proto.Int32(1), Type: &stringType}},
+			}},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return schema
+	}
+	var lookups []string
+	schema := load("Local")
+	schema.SetMessageLookup(func(name string) *Schema {
+		lookups = append(lookups, name)
+		switch name {
+		case "test.Remote":
+			return load("Remote")
+		case "test.Wrong":
+			return load("Other") // This schema does not contain the type.
+		default:
+			return nil
+		}
+	})
+	anyType := schema.MessageType((&anypb.Any{}).ProtoReflect().Descriptor())
+
+	for _, tt := range []struct {
+		typeName string
+		ok       bool
+	}{{"test.Local", true}, {"test.Remote", true}, {"test.Remote", true}, {"test.Unknown", false}, {"test.Unknown", false}, {"test.Wrong", false}, {"not valid", false}, {"test." + strings.Repeat("a", maxLookupNameLen), false}} {
+		input := `{"@type":"example.com/` + tt.typeName + `","value":"hello"}`
+		data, err := JSONToProtobuf([]byte(input), anyType)
+		if (err == nil) != tt.ok {
+			t.Fatalf("JSONToProtobuf(%s) error = %v, want success %t", input, err, tt.ok)
+		}
+		if !tt.ok {
+			continue
+		}
+		got, err := ProtobufToJSONCompact(data, anyType)
+		if err != nil || !strings.Contains(string(got), "hello") {
+			t.Fatalf("ProtobufToJSONCompact() = %s, %v", got, err)
+		}
+	}
+	if want := []string{"test.Remote", "test.Unknown", "test.Wrong"}; !slices.Equal(lookups, want) {
+		t.Errorf("lookups = %q, want %q", lookups, want)
+	}
 }

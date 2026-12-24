@@ -2204,6 +2204,8 @@ func TestMain(t *testing.T) {
 
 			for _, tt := range []struct{ typeName, want string }{
 				{"test.Item", `"value": "hello"`},
+				// The service does not import this type.
+				{"test.Hidden", `"secret": "hello"`},
 				// The value is shown without a schema if its type is unknown.
 				{"test.Unknown", `"hello"`},
 			} {
@@ -4609,6 +4611,13 @@ func newSingleFileReflectionHandler(t *testing.T, replyType ...string) http.Hand
 			}},
 		},
 		{
+			Name: ptr("hidden.proto"), Package: ptr("test"), Syntax: ptr("proto3"),
+			MessageType: []*descriptorpb.DescriptorProto{{
+				Name:  ptr("Hidden"),
+				Field: []*descriptorpb.FieldDescriptorProto{{Name: ptr("secret"), Number: ptr(int32(1)), Type: &stringType}},
+			}},
+		},
+		{
 			Name: ptr("google/protobuf/any.proto"), Package: ptr("google.protobuf"), Syntax: ptr("proto3"),
 			MessageType: []*descriptorpb.DescriptorProto{{
 				Name: ptr("Any"),
@@ -4649,6 +4658,10 @@ func newSingleFileReflectionHandler(t *testing.T, replyType ...string) http.Hand
 			name := "echo.proto"
 			if num, _, n := protowire.ConsumeTag(payload); num == 3 {
 				name, _ = protowire.ConsumeString(payload[n:])
+			} else if num == 4 {
+				if symbol, _ := protowire.ConsumeString(payload[n:]); symbol == "test.Hidden" {
+					name = "hidden.proto"
+				}
 			}
 			data, ok := files[name]
 			if !ok {

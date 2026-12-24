@@ -266,7 +266,12 @@ func fetch(ctx context.Context, r *Request) (code int, err error) {
 		// schema-less dry-run must not perform reflection network I/O; binary
 		// input can still be framed, while JSON input is rejected below because
 		// its conversion is impossible without a descriptor.
-		schema, err = resolveCallSchema(ctx, r, c)
+		//
+		// The schema can look up types until the call ends. Stop a lookup that
+		// is in progress before the session is saved and the client is closed.
+		schemaCtx, cancelSchema := context.WithCancel(ctx)
+		defer cancelSchema()
+		schema, err = resolveCallSchema(schemaCtx, r, c)
 		if err != nil {
 			return 0, err
 		}
