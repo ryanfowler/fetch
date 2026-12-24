@@ -2,6 +2,7 @@ package proto
 
 import (
 	"strings"
+	"sync"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -19,15 +20,57 @@ type MessageType struct {
 
 // MessageType returns the type that md, a descriptor from s, describes.
 func (s *Schema) MessageType(md protoreflect.MessageDescriptor) *MessageType {
-	return &MessageType{desc: md, types: &typeResolver{schema: dynamicpb.NewTypes(s.files)}}
+	return &MessageType{desc: md, types: &typeResolver{schema: dynamicpb.NewTypes(s.files), remote: s.remote}}
+}
+
+// SetMessageLookup sets a function that finds a message type that s does not
+// contain. Conversions use it for google.protobuf.Any values. lookup returns a
+// schema that contains the type, or nil. It is called one time for each name.
+// Call SetMessageLookup before MessageType.
+func (s *Schema) SetMessageLookup(lookup func(name string) *Schema) {
+	s.remote = &remoteTypes{lookup: lookup, types: make(map[protoreflect.FullName]protoreflect.MessageType)}
+}
+
+// remoteTypes holds the results of a message lookup function. A request and its
+// response can use it at the same time.
+type remoteTypes struct {
+	lookup func(name string) *Schema
+
+	mu    sync.Mutex
+	types map[protoreflect.FullName]protoreflect.MessageType // nil if unknown
+}
+
+// maxLookupNameLen limits the type names that remoteTypes keeps and looks up,
+// because a response can contain any name.
+const maxLookupNameLen = 1024
+
+func (r *remoteTypes) find(name protoreflect.FullName) protoreflect.MessageType {
+	if r == nil || len(name) > maxLookupNameLen || !name.IsValid() {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if mt, ok := r.types[name]; ok {
+		return mt
+	}
+	var mt protoreflect.MessageType
+	if schema := r.lookup(string(name)); schema != nil {
+		if md, err := schema.FindMessage(string(name)); err == nil {
+			mt = dynamicpb.NewMessageType(md)
+		}
+	}
+	r.types[name] = mt
+	return mt
 }
 
 // typeResolver finds a type in the schema, or else in the types that are
-// linked into the binary. The linked google.protobuf types come first: protojson
-// selects their special JSON forms by name, and panics when a schema defines
-// such a type with other fields.
+// linked into the binary, or else with the lookup function of the schema. The
+// linked google.protobuf types come first: protojson selects their special JSON
+// forms by name, and panics when a schema defines such a type with other
+// fields.
 type typeResolver struct {
 	schema *dynamicpb.Types
+	remote *remoteTypes
 }
 
 func (r *typeResolver) FindMessageByName(name protoreflect.FullName) (protoreflect.MessageType, error) {
@@ -37,6 +80,11 @@ func (r *typeResolver) FindMessageByName(name protoreflect.FullName) (protorefle
 	}
 	if mt, schemaErr := r.schema.FindMessageByName(name); schemaErr == nil {
 		return mt, nil
+	}
+	if err != nil {
+		if mt := r.remote.find(name); mt != nil {
+			return mt, nil
+		}
 	}
 	return linked, err
 }

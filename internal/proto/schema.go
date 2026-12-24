@@ -17,6 +17,7 @@ type Schema struct {
 	files    *protoregistry.Files
 	messages map[string]protoreflect.MessageDescriptor
 	services map[string]protoreflect.ServiceDescriptor
+	remote   *remoteTypes
 }
 
 // NewSchema creates an empty schema.

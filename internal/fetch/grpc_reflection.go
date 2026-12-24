@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ryanfowler/fetch/internal/client"
@@ -60,6 +61,10 @@ func (e *reflectionUnavailableError) Error() string {
 func (e *reflectionUnavailableError) Unwrap() error {
 	return e.err
 }
+
+// messageLookupTimeout limits one lookup of a google.protobuf.Any type, because
+// the response waits for it.
+const messageLookupTimeout = 5 * time.Second
 
 type descriptorSetBuilder struct {
 	files map[string]*descriptorpb.FileDescriptorProto
@@ -843,14 +848,43 @@ func resolveCallSchema(ctx context.Context, r *Request, c *client.Client) (*ipro
 		return nil, budgetErr
 	}
 	defer cancel()
-	schema, err = newReflectionClient(r, c).SchemaForSymbol(reflectionCtx, serviceName)
+	rc := newReflectionClient(r, c)
+	schema, err = rc.SchemaForSymbol(reflectionCtx, serviceName)
 	if err != nil {
 		if requiresGRPCSchema(r) {
 			return nil, err
 		}
 		return nil, nil
 	}
+	schema.SetMessageLookup(rc.messageLookup(ctx))
 	return schema, nil
+}
+
+// messageLookup returns a function that requests the schema of a message type
+// that the service does not import, for google.protobuf.Any values. A type name
+// in a response comes from the server, so the number of lookups and the time of
+// each lookup are limited.
+func (rc *reflectionClient) messageLookup(ctx context.Context) func(name string) *iproto.Schema {
+	remaining := core.MaxReflectionMessages
+	return func(name string) *iproto.Schema {
+		if remaining == 0 {
+			return nil
+		}
+		remaining--
+		lookupCtx, cancel, err := reflectionContext(ctx, rc.request)
+		if err != nil {
+			return nil
+		}
+		defer cancel()
+		lookupCtx, cancelLookup := context.WithTimeout(lookupCtx, messageLookupTimeout)
+		defer cancelLookup()
+		schema, err := rc.SchemaForSymbol(lookupCtx, name)
+		if err != nil {
+			// The caller shows the value without a schema.
+			return nil
+		}
+		return schema
+	}
 }
 
 func requiresGRPCSchema(r *Request) bool {
