@@ -737,6 +737,11 @@ func TestFormatHTMLKeepsMeaningfulContent(t *testing.T) {
 			want:  "<div><a>\n    <div>x</div>\n  </a></div>\n",
 		},
 		{
+			name:  "form feed next to an inline element",
+			input: "<p>a\f<b>b</b><i>\fc</i></p>",
+			want:  "<p>a <b>b</b><i> c</i></p>\n",
+		},
+		{
 			name:  "no-break space",
 			input: "<p>\u00a0<b>a</b>\u00a0</p>",
 			want:  "<p>\u00a0<b>a</b>\u00a0</p>\n",

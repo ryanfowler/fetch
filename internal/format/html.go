@@ -127,6 +127,9 @@ var htmlIntegrationPoints = map[string]bool{
 
 const maxHTMLEndTagSearchDepth = 32
 
+// htmlWhitespace has the characters that HTML shows as one space.
+const htmlWhitespace = " \t\n\f\r"
+
 // htmlStackEntry tracks information about an open element.
 type htmlStackEntry struct {
 	tagName            string
@@ -365,7 +368,7 @@ func formatHTML(buf []byte, w *core.Printer) error {
 				// For text with content, normalize by trimming leading/trailing whitespace
 				// but preserve space between inline elements.
 				// A no-break space is not whitespace in HTML.
-				trimmed := bytes.Trim(text, " \t\n\f\r")
+				trimmed := bytes.Trim(text, htmlWhitespace)
 				if len(trimmed) == 0 {
 					pendingSpace = afterInline
 				} else {
@@ -373,8 +376,8 @@ func formatHTML(buf []byte, w *core.Printer) error {
 					startToken(false)
 					// Check if original text had leading/trailing spaces that should
 					// be preserved for inline element separation.
-					hasLeadingSpace := len(text) > 0 && (text[0] == ' ' || text[0] == '\t' || text[0] == '\n' || text[0] == '\r')
-					hasTrailingSpace := len(text) > 0 && (text[len(text)-1] == ' ' || text[len(text)-1] == '\t' || text[len(text)-1] == '\n' || text[len(text)-1] == '\r')
+					hasLeadingSpace := strings.IndexByte(htmlWhitespace, text[0]) >= 0
+					hasTrailingSpace := strings.IndexByte(htmlWhitespace, text[len(text)-1]) >= 0
 
 					if hasLeadingSpace && !atLineStart {
 						w.WriteString(" ")
