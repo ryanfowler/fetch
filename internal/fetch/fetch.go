@@ -30,8 +30,6 @@ import (
 	iproto "github.com/ryanfowler/fetch/internal/proto"
 	"github.com/ryanfowler/fetch/internal/resolver"
 	"github.com/ryanfowler/fetch/internal/session"
-
-	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // maxBodyBytes is retained as a local compatibility name for existing fetch
@@ -123,8 +121,8 @@ type Request struct {
 	WSMessageMode    core.WSMessageMode
 	SchemelessURL    bool
 
-	// responseDescriptor is set internally after proto setup for response formatting.
-	responseDescriptor protoreflect.MessageDescriptor
+	// responseType is set internally after proto setup for response formatting.
+	responseType *iproto.MessageType
 	// effectiveURL is the normalized URL of the first request, before any
 	// redirect. fetch sets it before the request is sent.
 	effectiveURL *url.URL
@@ -259,7 +257,7 @@ func fetch(ctx context.Context, r *Request) (code int, err error) {
 
 	// 3. Resolve any proto schema and configure gRPC descriptors.
 	var schema *iproto.Schema
-	var requestDesc protoreflect.MessageDescriptor
+	var requestType *iproto.MessageType
 	var isClientStreaming, isServerStreaming bool
 	if r.GRPC {
 		var err error
@@ -272,7 +270,7 @@ func fetch(ctx context.Context, r *Request) (code int, err error) {
 		if err != nil {
 			return 0, err
 		}
-		requestDesc, r.responseDescriptor, isClientStreaming, isServerStreaming, err = setupGRPC(r, schema)
+		requestType, r.responseType, isClientStreaming, isServerStreaming, err = setupGRPC(r, schema)
 		if err != nil {
 			// Reflection is advisory for a binary schema-less call. A
 			// descriptor set that does not contain the requested method must
@@ -282,11 +280,11 @@ func fetch(ctx context.Context, r *Request) (code int, err error) {
 				return 0, err
 			}
 			schema = nil
-			requestDesc = nil
-			r.responseDescriptor = nil
+			requestType = nil
+			r.responseType = nil
 			isClientStreaming, isServerStreaming = false, false
 		}
-		if r.harRecorder != nil && (schema == nil || requestDesc == nil || isClientStreaming || isServerStreaming) {
+		if r.harRecorder != nil && (schema == nil || requestType == nil || isClientStreaming || isServerStreaming) {
 			return 0, errors.New("--har for gRPC requires a positively identified unary method")
 		}
 	}
@@ -355,7 +353,7 @@ func fetch(ctx context.Context, r *Request) (code int, err error) {
 	// bounded. Raw binary dry-runs materialize only when framing requires a
 	// lengthless source.
 	if r.GRPC {
-		if isClientStreaming && requestDesc != nil {
+		if isClientStreaming && requestType != nil {
 			if r.DryRun {
 				// A replayable file can be converted directly through the
 				// streaming factory. Materialize only a one-shot source so the
@@ -368,7 +366,7 @@ func fetch(ctx context.Context, r *Request) (code int, err error) {
 			// Client/bidi streaming JSON: convert multiple objects to separate
 			// gRPC frames while preserving backpressure.
 			if req.Body != nil && req.Body != http.NoBody {
-				setStreamingGRPCBody(req, requestDesc)
+				setStreamingGRPCBody(req, requestType)
 			} else {
 				// Empty client stream: no frames, just close immediately.
 				req.Body = http.NoBody
@@ -377,8 +375,8 @@ func fetch(ctx context.Context, r *Request) (code int, err error) {
 		} else {
 			// Unary / server-streaming: convert JSON with the descriptor, then
 			// frame one protobuf message.
-			if requestDesc != nil && requiresGRPCSchema(r) && req.Body != nil && req.Body != http.NoBody {
-				converted, err := convertJSONToProtobuf(ctx, req.Body, requestDesc)
+			if requestType != nil && requiresGRPCSchema(r) && req.Body != nil && req.Body != http.NoBody {
+				converted, err := convertJSONToProtobuf(ctx, req.Body, requestType)
 				if err != nil {
 					return 0, err
 				}
@@ -753,7 +751,7 @@ func formatResponse(ctx context.Context, r *Request, resp *http.Response, cc *cl
 	if contentType == format.TypeGRPC {
 		grpcEncoding := resp.Header.Get("grpc-encoding")
 		reader := newFormattedStream(resp.Body, p, func(input io.Reader, output *core.Printer) error {
-			return format.FormatGRPCStreamWithEncoding(input, r.responseDescriptor, output, grpcEncoding)
+			return format.FormatGRPCStreamWithEncoding(input, r.responseType, output, grpcEncoding)
 		}, resp.Body)
 		return reader, nil
 	}
@@ -810,9 +808,9 @@ func formatResponse(ctx context.Context, r *Request, resp *http.Response, cc *cl
 	if contentType == format.TypeImage {
 		return nil, image.RenderWithMode(ctx, buf, r.Image)
 	}
-	if contentType == format.TypeProtobuf && r.responseDescriptor != nil {
+	if contentType == format.TypeProtobuf && r.responseType != nil {
 		if formatted, err := formatWithBoundedOutput(p, "formatted response", func(out *core.Printer) error {
-			return format.FormatProtobufWithDescriptor(buf, r.responseDescriptor, out)
+			return format.FormatProtobufWithType(buf, r.responseType, out)
 		}); err == nil {
 			buf = formatted
 		} else {

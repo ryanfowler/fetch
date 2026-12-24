@@ -148,6 +148,11 @@ When no local schema is provided:
 - If reflection is unavailable, schema-less requests still work for raw/empty protobuf bodies and responses fall back to generic protobuf formatting
 - JSON request bodies fail with an actionable error because descriptors are required for conversion
 
+`fetch` uses the `v1` reflection service. If the server does not implement it,
+`fetch` uses `v1alpha`. If the server returns a file without its imports,
+`fetch` requests each missing import. All these requests share the
+[reflection limits](limits.md) and the request timeout.
+
 If reflection is unavailable and you need schema-aware behavior, pass `--proto-file` or `--proto-desc`.
 
 A schema-less binary request is still sent as one gRPC-framed message when
@@ -234,6 +239,13 @@ Responses are formatted as JSON with field names:
   }
 }
 ```
+
+A `google.protobuf.Any` value is shown with the fields of its type if the
+schema contains that type. This also applies to `Any` values in JSON requests.
+If a response contains an `Any` value of an unknown type, `fetch` shows that
+message with field numbers, as it does without a schema. Reflection returns only
+the files that the service imports. For other `Any` types, use `--proto-file` or
+`--proto-desc`.
 
 ### Without Schema
 

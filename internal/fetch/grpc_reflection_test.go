@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,6 +58,136 @@ func TestReflectionClientFallsBackToV1Alpha(t *testing.T) {
 	}
 	if got, want := strings.Join(names, ","), "alpha.Service,zeta.Service"; got != want {
 		t.Fatalf("ListServices() = %q, want %q", got, want)
+	}
+}
+
+func TestReflectionClientFallsBackForGRPCStatus(t *testing.T) {
+	for _, status := range []string{"12", "7"} {
+		t.Run("status "+status, func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", fetchgrpc.ContentType)
+				if r.URL.Path != reflectionV1AlphaPath {
+					// A response with only headers, as servers send it for an
+					// unknown service.
+					w.Header().Set("Grpc-Status", status)
+					w.Header().Set("Grpc-Message", "rejected")
+					return
+				}
+				w.Header().Set(http.TrailerPrefix+"Grpc-Status", "0")
+				_, _ = w.Write(fetchgrpc.Frame(buildListResponse("legacy.Service"), false))
+			}))
+			server.Config.Protocols = new(http.Protocols)
+			server.Config.Protocols.SetUnencryptedHTTP2(true)
+			server.Start()
+			defer server.Close()
+
+			req := &Request{URL: mustParseURL(server.URL), GRPCList: true}
+			applyGRPCDefaults(req)
+			c := newClient(req)
+			defer c.Close()
+			names, err := newReflectionClient(req, c).ListServices(t.Context())
+			if status == "12" {
+				if err != nil || !slices.Equal(names, []string{"legacy.Service"}) {
+					t.Fatalf("ListServices() = %q, %v; want the v1alpha services", names, err)
+				}
+			} else if err == nil {
+				t.Fatalf("ListServices() = %q, want an error without a fallback", names)
+			}
+		})
+	}
+}
+
+// serveOneFile returns an invoker for a server that sends only the requested
+// file. It appends the requests for imported files to requested.
+func serveOneFile(t *testing.T, main string, files map[string]*descriptorpb.FileDescriptorProto, requested *[]string) reflectionInvoker {
+	return func(_ context.Context, path string, payload []byte) ([][]byte, error) {
+		num, _, n := protowire.ConsumeTag(payload)
+		name, _ := protowire.ConsumeString(payload[n:])
+		switch num {
+		case 3:
+			*requested = append(*requested, name)
+		case 4:
+			name = main
+		}
+		fd, ok := files[name]
+		if !ok {
+			return [][]byte{buildReflectionErrorResponse(5, "file not found")}, nil
+		}
+		var list, response []byte
+		list = protowire.AppendTag(list, 1, protowire.BytesType)
+		list = protowire.AppendBytes(list, mustMarshalDescriptor(t, fd))
+		response = protowire.AppendTag(response, 4, protowire.BytesType)
+		return [][]byte{protowire.AppendBytes(response, list)}, nil
+	}
+}
+
+func TestReflectionClientRequestsImportedFiles(t *testing.T) {
+	file := func(name string, imports ...string) *descriptorpb.FileDescriptorProto {
+		return &descriptorpb.FileDescriptorProto{Name: &name, Syntax: ptr("proto3"), Dependency: imports}
+	}
+	many := map[string]*descriptorpb.FileDescriptorProto{"main.proto": file("main.proto")}
+	for i := range core.MaxReflectionMessages {
+		name := fmt.Sprintf("import%d.proto", i)
+		many[name] = file(name)
+		many["main.proto"].Dependency = append(many["main.proto"].Dependency, name)
+	}
+	tests := []struct {
+		name          string
+		files         map[string]*descriptorpb.FileDescriptorProto
+		wantRequested []string
+		wantErr       string
+	}{
+		{
+			name: "shared and nested imports",
+			files: map[string]*descriptorpb.FileDescriptorProto{
+				"main.proto": file("main.proto", "b.proto", "a.proto"),
+				"a.proto":    file("a.proto", "c.proto"),
+				"b.proto":    file("b.proto", "c.proto"),
+				"c.proto":    file("c.proto"),
+			},
+			wantRequested: []string{"a.proto", "b.proto", "c.proto"},
+		},
+		{
+			name: "import cycle",
+			files: map[string]*descriptorpb.FileDescriptorProto{
+				"main.proto": file("main.proto", "a.proto"),
+				"a.proto":    file("a.proto", "main.proto"),
+			},
+			wantRequested: []string{"a.proto"},
+			wantErr:       "dependency cycle",
+		},
+		{
+			name:          "file that the server does not have",
+			files:         map[string]*descriptorpb.FileDescriptorProto{"main.proto": file("main.proto", "a.proto")},
+			wantRequested: []string{"a.proto"},
+			wantErr:       `imported file "a.proto": reflection error (5): file not found`,
+		},
+		{
+			name: "file with a different name",
+			files: map[string]*descriptorpb.FileDescriptorProto{
+				"main.proto": file("main.proto", "a.proto"),
+				"a.proto":    file("dir/a.proto"),
+			},
+			wantRequested: []string{"a.proto"},
+			wantErr:       `did not return the imported file "a.proto"`,
+		},
+		{name: "message limit", files: many, wantErr: "exceeds 128 messages"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requested []string
+			rc := &reflectionClient{invoke: serveOneFile(t, "main.proto", tt.files, &requested)}
+			_, err := rc.SchemaForSymbol(t.Context(), "test.Service")
+			if tt.wantErr == "" && err != nil {
+				t.Fatalf("SchemaForSymbol() error = %v", err)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("SchemaForSymbol() error = %v, want %q", err, tt.wantErr)
+			}
+			if tt.wantRequested != nil && !slices.Equal(requested, tt.wantRequested) {
+				t.Fatalf("requested files = %q, want %q", requested, tt.wantRequested)
+			}
+		})
 	}
 }
 

@@ -2192,6 +2192,32 @@ func TestMain(t *testing.T) {
 			assertBufNotEmpty(t, res.stdout)
 		})
 
+		t.Run("v1alpha server that sends one file for each request", func(t *testing.T) {
+			t.Parallel()
+			server := startGRPCServer(t, newSingleFileReflectionHandler(t), false)
+			t.Cleanup(server.cleanup)
+
+			res := runFetch(t, fetchPath, "--grpc-describe", "test.Echo/Send", server.url)
+			assertExitCode(t, 0, res)
+			assertBufContains(t, res.stdout, "request: test.Message")
+
+			for _, tt := range []struct{ typeName, want string }{
+				{"test.Item", `"value": "hello"`},
+				// The value is shown without a schema if its type is unknown.
+				{"test.Unknown", `"hello"`},
+			} {
+				server := startGRPCServer(t, newSingleFileReflectionHandler(t, tt.typeName), false)
+				t.Cleanup(server.cleanup)
+				res = runFetch(t, fetchPath,
+					server.url+"/test.Echo/Send", "--grpc", "--format", "on",
+					"-j", `{"payload":{"@type":"type.googleapis.com/test.Item","value":"hello"}}`,
+				)
+				assertExitCode(t, 0, res)
+				assertBufContains(t, res.stdout, tt.want)
+				assertBufContains(t, res.stdout, "type.googleapis.com/"+tt.typeName)
+			}
+		})
+
 		t.Run("local schema discovery runs offline and wins over reflection", func(t *testing.T) {
 			t.Parallel()
 			descFile := writeHealthDescriptorSet(t)
@@ -4452,7 +4478,12 @@ type reflectionGRPCServer struct {
 func startReflectionGRPCServer(t *testing.T, useTLS, enableReflection bool) reflectionGRPCServer {
 	t.Helper()
 
-	handler := newReflectionGRPCHandler(t, enableReflection)
+	return startGRPCServer(t, newReflectionGRPCHandler(t, enableReflection), useTLS)
+}
+
+func startGRPCServer(t *testing.T, handler http.Handler, useTLS bool) reflectionGRPCServer {
+	t.Helper()
+
 	server := httptest.NewUnstartedServer(handler)
 
 	var caCertPath string
@@ -4537,6 +4568,93 @@ func newReflectionGRPCHandler(t *testing.T, enableReflection bool) http.Handler 
 				return
 			}
 			writeGRPCFrameResponse(w, resp)
+		default:
+			writeGRPCErrorResponse(w, "12", "unimplemented")
+		}
+	})
+}
+
+// newSingleFileReflectionHandler serves test.Echo, which returns the request
+// message, and v1alpha reflection that returns only the requested file. If
+// replyType is set, Send replaces the type name of the payload with it.
+func newSingleFileReflectionHandler(t *testing.T, replyType ...string) http.Handler {
+	t.Helper()
+
+	stringType := descriptorpb.FieldDescriptorProto_TYPE_STRING
+	bytesType := descriptorpb.FieldDescriptorProto_TYPE_BYTES
+	messageType := descriptorpb.FieldDescriptorProto_TYPE_MESSAGE
+	files := make(map[string][]byte)
+	for _, fd := range []*descriptorpb.FileDescriptorProto{
+		{
+			Name: ptr("echo.proto"), Package: ptr("test"), Syntax: ptr("proto3"),
+			Dependency: []string{"google/protobuf/any.proto", "item.proto"},
+			MessageType: []*descriptorpb.DescriptorProto{{
+				Name: ptr("Message"),
+				Field: []*descriptorpb.FieldDescriptorProto{
+					{Name: ptr("payload"), Number: ptr(int32(1)), Type: &messageType, TypeName: ptr(".google.protobuf.Any")},
+					{Name: ptr("item"), Number: ptr(int32(2)), Type: &messageType, TypeName: ptr(".test.Item")},
+				},
+			}},
+			Service: []*descriptorpb.ServiceDescriptorProto{{
+				Name:   ptr("Echo"),
+				Method: []*descriptorpb.MethodDescriptorProto{{Name: ptr("Send"), InputType: ptr(".test.Message"), OutputType: ptr(".test.Message")}},
+			}},
+		},
+		{
+			Name: ptr("item.proto"), Package: ptr("test"), Syntax: ptr("proto3"),
+			MessageType: []*descriptorpb.DescriptorProto{{
+				Name:  ptr("Item"),
+				Field: []*descriptorpb.FieldDescriptorProto{{Name: ptr("value"), Number: ptr(int32(1)), Type: &stringType}},
+			}},
+		},
+		{
+			Name: ptr("google/protobuf/any.proto"), Package: ptr("google.protobuf"), Syntax: ptr("proto3"),
+			MessageType: []*descriptorpb.DescriptorProto{{
+				Name: ptr("Any"),
+				Field: []*descriptorpb.FieldDescriptorProto{
+					{Name: ptr("type_url"), Number: ptr(int32(1)), Type: &stringType},
+					{Name: ptr("value"), Number: ptr(int32(2)), Type: &bytesType},
+				},
+			}},
+		},
+	} {
+		data, err := protoMarshal.Marshal(fd)
+		if err != nil {
+			t.Fatalf("marshal descriptor: %v", err)
+		}
+		files[fd.GetName()] = data
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/grpc+proto")
+		payload, ok := readSingleGRPCFrame(t, r.Body)
+		if !ok {
+			writeGRPCErrorResponse(w, "3", "invalid request")
+			return
+		}
+		switch r.URL.Path {
+		case "/test.Echo/Send":
+			if len(replyType) > 0 {
+				var item, message []byte
+				item = protowire.AppendTag(item, 1, protowire.BytesType)
+				item = protowire.AppendString(item, "type.googleapis.com/"+replyType[0])
+				item = protowire.AppendTag(item, 2, protowire.BytesType)
+				item = protowire.AppendString(item, "\n\x05hello")
+				message = protowire.AppendTag(message, 1, protowire.BytesType)
+				payload = protowire.AppendBytes(message, item)
+			}
+			writeGRPCFrameResponse(w, payload)
+		case "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo":
+			name := "echo.proto"
+			if num, _, n := protowire.ConsumeTag(payload); num == 3 {
+				name, _ = protowire.ConsumeString(payload[n:])
+			}
+			data, ok := files[name]
+			if !ok {
+				writeGRPCErrorResponse(w, "5", "file not found")
+				return
+			}
+			writeGRPCFrameResponse(w, buildReflectionDescriptorResponse(data))
 		default:
 			writeGRPCErrorResponse(w, "12", "unimplemented")
 		}

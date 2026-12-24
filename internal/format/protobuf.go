@@ -10,11 +10,7 @@ import (
 	"github.com/ryanfowler/fetch/internal/core"
 	fetchproto "github.com/ryanfowler/fetch/internal/proto"
 
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/protowire"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/types/dynamicpb"
 )
 
 // FormatProtobuf formats the provided raw protobuf data to the Printer.
@@ -44,26 +40,19 @@ func FormatProtobufWithSchema(buf []byte, schema *fetchproto.Schema, typeName st
 		return err
 	}
 
-	return FormatProtobufWithDescriptor(buf, md, p)
+	return FormatProtobufWithType(buf, schema.MessageType(md), p)
 }
 
-// FormatProtobufWithDescriptor formats protobuf data as JSON using a message descriptor.
-func FormatProtobufWithDescriptor(buf []byte, md protoreflect.MessageDescriptor, p *core.Printer) error {
-	msg := dynamicpb.NewMessage(md)
-	if err := proto.Unmarshal(buf, msg); err != nil {
-		return err
-	}
-
-	// Marshal to JSON.
-	opts := protojson.MarshalOptions{
-		Multiline:       true,
-		Indent:          "  ",
-		EmitUnpopulated: false,
-		UseProtoNames:   true,
-	}
-
-	jsonBytes, err := opts.Marshal(msg)
+// FormatProtobufWithType formats protobuf data as JSON using a message type.
+// If the message has no JSON form, for example because it contains a
+// google.protobuf.Any value of an unknown type, FormatProtobufWithType uses
+// the schema-less format.
+func FormatProtobufWithType(buf []byte, mt *fetchproto.MessageType, p *core.Printer) error {
+	jsonBytes, err := fetchproto.ProtobufToJSON(buf, mt)
 	if err != nil {
+		if FormatProtobuf(buf, p) == nil {
+			return nil
+		}
 		return err
 	}
 

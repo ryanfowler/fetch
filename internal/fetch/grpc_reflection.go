@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
@@ -36,8 +37,7 @@ type reflectionUnavailableError struct {
 }
 
 // reflectionResponseError is the protocol-level ErrorResponse returned by
-// ServerReflectionInfo. It is distinct from a transport or gRPC status error:
-// only its UNIMPLEMENTED code permits trying the v1alpha service.
+// ServerReflectionInfo.
 type reflectionResponseError struct {
 	code    int32
 	message string
@@ -88,6 +88,19 @@ func (b *descriptorSetBuilder) Add(encoded [][]byte) error {
 		b.files[name] = fd
 	}
 	return nil
+}
+
+// Missing returns the names of the imported files that b does not contain.
+func (b *descriptorSetBuilder) Missing() []string {
+	missing := make(map[string]struct{})
+	for _, fd := range b.files {
+		for _, name := range fd.GetDependency() {
+			if _, ok := b.files[name]; !ok {
+				missing[name] = struct{}{}
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(missing))
 }
 
 func (b *descriptorSetBuilder) Build() (*iproto.Schema, error) {
@@ -165,18 +178,25 @@ func reflectionContext(ctx context.Context, r *Request) (context.Context, contex
 	return client.WithConnectTimeout(operationCtx, r.ConnectTimeout), cancel, nil
 }
 
+// query sends one reflection request. It counts the response against the
+// limits in ctx, which all requests of one operation share.
+func (rc *reflectionClient) query(ctx context.Context, path string, payload []byte) ([][]byte, error) {
+	state := reflectionLimitStateFromContext(ctx)
+	state.accounted = false
+	frames, err := rc.invoke(ctx, path, payload)
+	if !state.accounted {
+		if err := accountReflectionFrames(state, frames); err != nil {
+			return nil, err
+		}
+	}
+	return frames, err
+}
+
 func (rc *reflectionClient) ListServices(ctx context.Context) ([]string, error) {
 	var lastErr error
-	state := new(reflectionLimitState)
-	ctx = withReflectionLimitState(ctx, state)
+	ctx = withReflectionLimitState(ctx, new(reflectionLimitState))
 	for i, protocol := range reflectionProtocols {
-		state.accounted = false
-		frames, err := rc.invoke(ctx, protocol.path, buildReflectionListRequest())
-		if !state.accounted {
-			if err := accountReflectionFrames(state, frames); err != nil {
-				return nil, &reflectionUnavailableError{err: err}
-			}
-		}
+		frames, err := rc.query(ctx, protocol.path, buildReflectionListRequest())
 		if err != nil {
 			if i == 0 && isReflectionUnimplemented(err) {
 				lastErr = err
@@ -221,16 +241,9 @@ func (rc *reflectionClient) ListServices(ctx context.Context) ([]string, error) 
 
 func (rc *reflectionClient) SchemaForSymbol(ctx context.Context, symbol string) (*iproto.Schema, error) {
 	var lastErr error
-	state := new(reflectionLimitState)
-	ctx = withReflectionLimitState(ctx, state)
+	ctx = withReflectionLimitState(ctx, new(reflectionLimitState))
 	for i, protocol := range reflectionProtocols {
-		state.accounted = false
-		frames, err := rc.invoke(ctx, protocol.path, buildReflectionSymbolRequest(symbol))
-		if !state.accounted {
-			if err := accountReflectionFrames(state, frames); err != nil {
-				return nil, &reflectionUnavailableError{err: err}
-			}
-		}
+		frames, err := rc.query(ctx, protocol.path, buildReflectionSymbolRequest(symbol))
 		if err != nil {
 			if i == 0 && isReflectionUnimplemented(err) {
 				lastErr = err
@@ -257,6 +270,9 @@ func (rc *reflectionClient) SchemaForSymbol(ctx context.Context, symbol string) 
 		if fallback {
 			continue
 		}
+		if err := rc.addMissingFiles(ctx, protocol.path, builder); err != nil {
+			return nil, &reflectionUnavailableError{err: err}
+		}
 		schema, err := builder.Build()
 		if err != nil {
 			return nil, &reflectionUnavailableError{err: err}
@@ -266,10 +282,48 @@ func (rc *reflectionClient) SchemaForSymbol(ctx context.Context, symbol string) 
 	return nil, &reflectionUnavailableError{err: lastErr}
 }
 
+// addMissingFiles requests the imported files that the server did not send.
+// A server can return only the file that contains the requested symbol. Each
+// file is requested once: a response without that file is an error.
+func (rc *reflectionClient) addMissingFiles(ctx context.Context, path string, builder *descriptorSetBuilder) error {
+	for missing := builder.Missing(); len(missing) > 0; missing = builder.Missing() {
+		for _, name := range missing {
+			if _, ok := builder.files[name]; ok {
+				// An earlier response also contained this file.
+				continue
+			}
+			frames, err := rc.query(ctx, path, buildReflectionFileRequest(name))
+			if err != nil {
+				return fmt.Errorf("get imported file %q: %w", name, err)
+			}
+			for _, frame := range frames {
+				descs, err := parseReflectionFileDescriptorResponse(frame)
+				if err != nil {
+					return fmt.Errorf("get imported file %q: %w", name, err)
+				}
+				if err := builder.Add(descs); err != nil {
+					return err
+				}
+			}
+			if _, ok := builder.files[name]; !ok {
+				return fmt.Errorf("the server did not return the imported file %q", name)
+			}
+		}
+	}
+	return nil
+}
+
 func buildReflectionListRequest() []byte {
 	var data []byte
 	data = protowire.AppendTag(data, 7, protowire.BytesType)
 	data = protowire.AppendString(data, "*")
+	return data
+}
+
+func buildReflectionFileRequest(name string) []byte {
+	var data []byte
+	data = protowire.AppendTag(data, 3, protowire.BytesType)
+	data = protowire.AppendString(data, name)
 	return data
 }
 
@@ -971,9 +1025,15 @@ func grpcStatusFromResponse(resp *http.Response) *fetchgrpc.Status {
 	return fetchgrpc.ParseStatus(grpcStatus, grpcMessage)
 }
 
+// isReflectionUnimplemented reports whether the server does not implement the
+// reflection service. Most servers reject the call with a gRPC status, and
+// some send an ErrorResponse message.
 func isReflectionUnimplemented(err error) bool {
-	var responseErr *reflectionResponseError
-	return errors.As(err, &responseErr) && responseErr.code == int32(fetchgrpc.Unimplemented)
+	if status, ok := errors.AsType[*fetchgrpc.Status](err); ok {
+		return status.Code == fetchgrpc.Unimplemented
+	}
+	responseErr, ok := errors.AsType[*reflectionResponseError](err)
+	return ok && responseErr.code == int32(fetchgrpc.Unimplemented)
 }
 
 type describeKind int

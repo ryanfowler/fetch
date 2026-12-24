@@ -5,9 +5,43 @@ import (
 	"testing"
 
 	"github.com/ryanfowler/fetch/internal/core"
+	fetchproto "github.com/ryanfowler/fetch/internal/proto"
 
 	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/reflect/protodesc"
+	"google.golang.org/protobuf/types/descriptorpb"
+	"google.golang.org/protobuf/types/known/anypb"
 )
+
+func TestFormatProtobufWithTypeFallsBackForUnknownAnyType(t *testing.T) {
+	schema, err := fetchproto.LoadFromDescriptorSet(&descriptorpb.FileDescriptorSet{
+		File: []*descriptorpb.FileDescriptorProto{protodesc.ToFileDescriptorProto(anypb.File_google_protobuf_any_proto)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	md, err := schema.FindMessage("google.protobuf.Any")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mt := schema.MessageType(md)
+
+	input := appendBytes(nil, 1, []byte("type.googleapis.com/unknown.Type"))
+	input = appendBytes(input, 2, appendVarint(nil, 1, 42))
+	p := core.TestPrinter(false)
+	if err := FormatProtobufWithType(input, mt, p); err != nil {
+		t.Fatalf("FormatProtobufWithType() error = %v", err)
+	}
+	for _, want := range []string{`"type.googleapis.com/unknown.Type"`, "42"} {
+		if got := string(p.Bytes()); !strings.Contains(got, want) {
+			t.Fatalf("output = %q, want %q", got, want)
+		}
+	}
+
+	if err := FormatProtobufWithType([]byte{0x0a, 0x05, 'x'}, mt, core.TestPrinter(false)); err == nil {
+		t.Fatal("FormatProtobufWithType() accepted a truncated message")
+	}
+}
 
 func TestFormatProtobuf(t *testing.T) {
 	tests := []struct {

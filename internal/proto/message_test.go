@@ -85,7 +85,7 @@ func TestJSONToProtobuf(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			data, err := JSONToProtobuf([]byte(tt.jsonInput), md)
+			data, err := JSONToProtobuf([]byte(tt.jsonInput), schema.MessageType(md))
 			if (err != nil) != tt.wantErr {
 				t.Errorf("JSONToProtobuf() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -144,7 +144,7 @@ func TestProtobufToJSON(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			jsonData, err := ProtobufToJSON(tt.protoInput, md)
+			jsonData, err := ProtobufToJSON(tt.protoInput, schema.MessageType(md))
 			if (err != nil) != tt.wantErr {
 				t.Errorf("ProtobufToJSON() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -200,7 +200,7 @@ func TestProtobufToJSONCompact(t *testing.T) {
 	}
 
 	protoData := buildTestProtobuf(123, "test")
-	jsonData, err := ProtobufToJSONCompact(protoData, md)
+	jsonData, err := ProtobufToJSONCompact(protoData, schema.MessageType(md))
 	if err != nil {
 		t.Fatalf("ProtobufToJSONCompact() error = %v", err)
 	}
@@ -258,13 +258,13 @@ func TestJSONToProtobufRoundTrip(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// JSON -> Protobuf.
-			protoData, err := JSONToProtobuf([]byte(tt.jsonInput), md)
+			protoData, err := JSONToProtobuf([]byte(tt.jsonInput), schema.MessageType(md))
 			if err != nil {
 				t.Fatalf("JSONToProtobuf() error = %v", err)
 			}
 
 			// Protobuf -> JSON.
-			jsonData, err := ProtobufToJSON(protoData, md)
+			jsonData, err := ProtobufToJSON(protoData, schema.MessageType(md))
 			if err != nil {
 				t.Fatalf("ProtobufToJSON() error = %v", err)
 			}
@@ -350,13 +350,13 @@ func TestJSONToProtobufWithNestedMessage(t *testing.T) {
 	}
 
 	jsonInput := `{"inner": {"value": "nested value"}, "count": 5}`
-	protoData, err := JSONToProtobuf([]byte(jsonInput), md)
+	protoData, err := JSONToProtobuf([]byte(jsonInput), schema.MessageType(md))
 	if err != nil {
 		t.Fatalf("JSONToProtobuf() error = %v", err)
 	}
 
 	// Convert back and verify.
-	jsonOutput, err := ProtobufToJSON(protoData, md)
+	jsonOutput, err := ProtobufToJSON(protoData, schema.MessageType(md))
 	if err != nil {
 		t.Fatalf("ProtobufToJSON() error = %v", err)
 	}
