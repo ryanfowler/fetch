@@ -4,11 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/net/idna"
 
 	"github.com/ryanfowler/fetch/internal/core"
 )
@@ -131,16 +135,9 @@ func parseFile(path, s string) (*File, error) {
 
 		// Parse out a hostname.
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			hostStr := strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
-			if hostStr == "" {
-				return nil, newFileError(path, num, errors.New("hostname cannot be empty"))
-			}
-
-			if strings.Contains(hostStr, "*") {
-				if !strings.HasPrefix(hostStr, "*.") || len(hostStr) < 3 || strings.Contains(hostStr[2:], "*") {
-					err := fmt.Errorf("invalid wildcard hostname '%s': must be in the format '*.domain'", hostStr)
-					return nil, newFileError(path, num, err)
-				}
+			hostStr, err := parseHostSection(strings.TrimSpace(line[1 : len(line)-1]))
+			if err != nil {
+				return nil, newFileError(path, num, err)
 			}
 
 			if previousLine, exists := hostLines[hostStr]; exists {
@@ -183,6 +180,50 @@ func parseFile(path, s string) (*File, error) {
 	}
 
 	return &f, nil
+}
+
+// parseHostSection returns the canonical form of a host section name.
+func parseHostSection(name string) (string, error) {
+	if name == "" {
+		return "", errors.New("hostname cannot be empty")
+	}
+	domain, wildcard := strings.CutPrefix(name, "*.")
+	host := canonicalHost(domain)
+	if strings.Contains(name, "*") && (!wildcard || host == "" || strings.Contains(domain, "*")) {
+		return "", fmt.Errorf("invalid wildcard hostname '%s': must be in the format '*.domain'", name)
+	}
+	// Only an IPv6 address has a colon, and it has no subdomains.
+	if _, err := netip.ParseAddr(host); strings.Contains(host, ":") && (wildcard || err != nil) {
+		return "", fmt.Errorf("invalid hostname '%s': must not contain a scheme or a port", name)
+	}
+	if wildcard {
+		return "*." + host, nil
+	}
+	return host, nil
+}
+
+// canonicalHost returns the form of a hostname or an IP address that section
+// names and request hosts are compared in. IP addresses have their standard
+// text form without brackets. Other names are in lower-case ASCII, with IDNA
+// encoding if necessary and without the root dot.
+func canonicalHost(host string) string {
+	host = strings.ToLower(host)
+	unbracketed := host
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		unbracketed = host[1 : len(host)-1]
+	}
+	if addr, err := netip.ParseAddr(unbracketed); err == nil {
+		return addr.String()
+	}
+	// IDNA rejects some ASCII names that are in use, such as names with an
+	// underscore. They need no encoding.
+	if strings.ContainsFunc(host, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+			host = ascii
+		}
+	}
+	// IDNA also changes other full stops, such as U+3002, to the root dot.
+	return strings.TrimSuffix(host, ".")
 }
 
 // deferredSetting is a host-section setting that LoadFiles parses.
@@ -256,13 +297,14 @@ func (err fileError) Error() string {
 	return fmt.Sprintf("config file '%s': line %d: %s", err.file, err.line, err.err.Error())
 }
 
-// HostConfig returns the Config for the given hostname, using exact match
-// first, then falling back to the most-specific wildcard match.
+// HostConfig returns the Config for the given hostname in any equivalent
+// form, using exact match first, then falling back to the most-specific
+// wildcard match.
 func (f *File) HostConfig(hostname string) *Config {
 	if hostname == "" {
 		return nil
 	}
-	hostname = strings.ToLower(hostname)
+	hostname = canonicalHost(hostname)
 
 	// Exact match first.
 	if cfg, ok := f.Hosts[hostname]; ok {
