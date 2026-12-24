@@ -2,9 +2,12 @@ package resolver
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -76,6 +79,28 @@ func TestResolveAddressFamiliesKeepsOrderAndDeduplicates(t *testing.T) {
 		}
 	} else if got := ipStrings(addrs); !slices.Equal(got, []string{"2001:db8::1", "192.0.2.1", "192.0.2.2"}) {
 		t.Fatalf("addresses = %v, want IPv6-first order", got)
+	}
+}
+
+func TestResolveAddressFamiliesReportsFailureOverNODATA(t *testing.T) {
+	for _, noDataFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("NODATA first %t", noDataFirst), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				_, err := resolveAddressFamilies(context.Background(), func(_ context.Context, typ uint16) ([]net.IPAddr, error) {
+					if (typ == dnsTypeAAAA) != noDataFirst {
+						time.Sleep(time.Second)
+					}
+					if typ == dnsTypeAAAA {
+						return nil, errDNSNoData
+					}
+					return nil, &RCodeError{Prefix: "DNS response", Code: 2}
+				})
+				var rcode *RCodeError
+				if !errors.As(err, &rcode) || rcode.Code != 2 {
+					t.Fatalf("error = %v, want the SERVFAIL response", err)
+				}
+			})
+		})
 	}
 }
 

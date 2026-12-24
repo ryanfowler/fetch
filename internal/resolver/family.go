@@ -66,7 +66,10 @@ func resolveAddressFamilies(ctx context.Context, lookup func(context.Context, ui
 		case result := <-results:
 			completed++
 			if len(result.addrs) == 0 {
-				if result.err != nil && firstErr == nil && !errors.Is(result.err, context.Canceled) {
+				// NODATA describes one family only. It must not hide a failure
+				// of the other family.
+				if result.err != nil && !errors.Is(result.err, context.Canceled) &&
+					(firstErr == nil || errors.Is(firstErr, errDNSNoData)) {
 					firstErr = result.err
 				}
 				continue
