@@ -129,7 +129,7 @@ fetch -x '<?xml version="1.0"?>
 
 ## URL-Encoded Forms
 
-The `-f` or `--form` flag sends URL-encoded form data. Use multiple times for multiple fields.
+The `-f` or `--form` flag sends URL-encoded form data. Use multiple times for multiple fields. The fields are sent in command-line order.
 
 ### Basic Form
 
