@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -211,10 +212,11 @@ func (r *Resolver) Close() error {
 	return r.dohClient.Close()
 }
 
-// LookupIPAddr resolves host to IP addresses using the configured backend.
+// LookupIPAddr resolves host to IP addresses using the configured backend. It
+// returns an IP literal, with its IPv6 zone, without a query.
 func (r *Resolver) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {
-	if ip := net.ParseIP(host); ip != nil {
-		return []net.IPAddr{{IP: ip}}, nil
+	if addr, ok := parseIPLiteral(host); ok {
+		return []net.IPAddr{addr}, nil
 	}
 
 	if r != nil && r.err != nil {
@@ -272,6 +274,17 @@ func (r *Resolver) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr,
 	default:
 		return nil, fmt.Errorf("resolver transport %s is not implemented", r.endpoint.Transport)
 	}
+}
+
+// parseIPLiteral parses an IPv4 or IPv6 literal. Unlike net.ParseIP, it
+// accepts an IPv6 zone.
+func parseIPLiteral(host string) (net.IPAddr, bool) {
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return net.IPAddr{}, false
+	}
+	ip := addr.As16()
+	return net.IPAddr{IP: ip[:], Zone: addr.Zone()}, true
 }
 
 // ResolveAddress resolves the host portion of network address.

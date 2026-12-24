@@ -2,9 +2,12 @@ package resolver
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -76,6 +79,51 @@ func TestResolveAddressFamiliesKeepsOrderAndDeduplicates(t *testing.T) {
 		}
 	} else if got := ipStrings(addrs); !slices.Equal(got, []string{"2001:db8::1", "192.0.2.1", "192.0.2.2"}) {
 		t.Fatalf("addresses = %v, want IPv6-first order", got)
+	}
+}
+
+func TestResolveAddressFamiliesReportsFailureOverNODATA(t *testing.T) {
+	for _, noDataFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("NODATA first %t", noDataFirst), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				_, err := resolveAddressFamilies(context.Background(), func(_ context.Context, typ uint16) ([]net.IPAddr, error) {
+					if (typ == dnsTypeAAAA) != noDataFirst {
+						time.Sleep(time.Second)
+					}
+					if typ == dnsTypeAAAA {
+						return nil, errDNSNoData
+					}
+					return nil, &RCodeError{Prefix: "DNS response", Code: 2}
+				})
+				var rcode *RCodeError
+				if !errors.As(err, &rcode) || rcode.Code != 2 {
+					t.Fatalf("error = %v, want the SERVFAIL response", err)
+				}
+			})
+		})
+	}
+}
+
+func TestResolverDoesNotQueryIPLiterals(t *testing.T) {
+	// A query to this endpoint fails, so success proves that no query was sent.
+	endpoint, err := ParseEndpoint("tcp://127.0.0.1:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := New(Config{
+		Endpoint: endpoint,
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("unexpected DNS query")
+		},
+	})
+	for _, host := range []string{"192.0.2.1", "2001:db8::1", "fe80::1%eth0"} {
+		addrs, err := resolver.LookupIPAddr(context.Background(), host)
+		if err != nil || len(addrs) != 1 || addrs[0].String() != host {
+			t.Errorf("LookupIPAddr(%q) = %v, %v", host, addrs, err)
+		}
+		if _, err := resolver.DiscoverHTTPS(context.Background(), host, 443, nil); DiscoveryFailure(err) != DiscoveryFailureNODATA {
+			t.Errorf("DiscoverHTTPS(%q) error = %v, want NODATA", host, err)
+		}
 	}
 }
 

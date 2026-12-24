@@ -426,6 +426,10 @@ func (r *Resolver) DiscoverService(ctx context.Context, host string, typ uint16,
 	if r == nil {
 		return HTTPSDiscovery{}, &DiscoveryError{Kind: DiscoveryFailureUnauthenticated, Err: ErrHTTPSRecordsUnavailable}
 	}
+	if _, ok := parseIPLiteral(host); ok {
+		// An IP literal is not a DNS name, so it has no service records.
+		return HTTPSDiscovery{}, &DiscoveryError{Kind: DiscoveryFailureNODATA, Err: errDNSNoData}
+	}
 	authenticated := r.endpoint != nil && r.endpoint.Security == SecurityVerifiedEncrypted && !r.insecure
 	security := SecurityPlaintext
 	if r.endpoint != nil {

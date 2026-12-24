@@ -2,10 +2,12 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -38,4 +40,35 @@ func TestRaceCandidatesClosesSuccessesWhenCancelled(t *testing.T) {
 	if o, c := opened.Load(), closed.Load(); o != c {
 		t.Fatalf("opened %d results, closed %d", o, c)
 	}
+}
+
+func TestRaceCandidatesKeepsStaggerAfterFastFailure(t *testing.T) {
+	// The first address fails at once and the second never answers. The third
+	// must still start after the normal delay.
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		candidates := []net.IPAddr{
+			{IP: net.ParseIP("2001:db8::1")},
+			{IP: net.ParseIP("192.0.2.1")},
+			{IP: net.ParseIP("192.0.2.2")},
+		}
+		started := time.Now()
+		got, err := RaceCandidates(ctx, candidates, func(ctx context.Context, addr net.IPAddr) (string, error) {
+			switch {
+			case addr.IP.Equal(candidates[0].IP):
+				return "", errors.New("network is unreachable")
+			case addr.IP.Equal(candidates[1].IP):
+				<-ctx.Done()
+				return "", ctx.Err()
+			}
+			return addr.String(), nil
+		}, nil)
+		if err != nil || got != "192.0.2.2" {
+			t.Fatalf("winner = %q, error = %v; want 192.0.2.2", got, err)
+		}
+		if elapsed := time.Since(started); elapsed != happyEyeballsDelay {
+			t.Fatalf("race took %s, want %s", elapsed, happyEyeballsDelay)
+		}
+	})
 }
