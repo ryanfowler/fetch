@@ -263,3 +263,28 @@ func TestHARRecordsFinalRedirectExchange(t *testing.T) {
 		t.Fatalf("final response = %+v", entry.Response)
 	}
 }
+
+func TestHARRecordsNegotiatedVersionAndLatin1Header(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Name", "caf\xe9")
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+
+	harPath := filepath.Join(t.TempDir(), "http2.har")
+	r := &Request{URL: mustParseURL(server.URL), HAR: harPath, Discard: true, Insecure: true, PrinterHandle: core.NewHandle(core.ColorOff), Verbosity: core.VSilent}
+	if status := Fetch(t.Context(), r); status != 0 {
+		t.Fatalf("Fetch() status = %d", status)
+	}
+	data, err := os.ReadFile(harPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), `"httpVersion": "HTTP/2.0"`); n != 2 {
+		t.Errorf("HAR has HTTP/2.0 %d times, want 2:\n%s", n, data)
+	}
+	if !strings.Contains(string(data), `"value": "café"`) {
+		t.Errorf("HAR lacks the header value:\n%s", data)
+	}
+}

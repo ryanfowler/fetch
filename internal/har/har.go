@@ -27,6 +27,9 @@ import (
 const (
 	Version            = "1.2"
 	BodyOmittedComment = "Body omitted by fetch because it exceeds the 16 MiB HAR capture limit"
+
+	sendInWaitComment  = "The wait time includes the send time, which fetch does not measure separately"
+	waitUnknownComment = "The send and wait times are not available"
 )
 
 // Timings contains the measurements available from the request transport.
@@ -161,7 +164,9 @@ func (r *Recorder) Finalize(resp *http.Response, response *ResponseCapture, timi
 
 	entry := buildEntry(resp, response, timings)
 	log := harLog{Version: Version, Creator: creator(), Entries: []Entry{entry}}
-	data, err := json.Marshal(harDocument{Log: log})
+	// Bytes that are not UTF-8, for example in the request URL, must not make
+	// the encoder reject the document: the exchange cannot be captured again.
+	data, err := json.Marshal(harDocument{Log: log}, jsontext.AllowInvalidUTF8(true))
 	if err != nil {
 		return fmt.Errorf("unable to encode HAR: %w", err)
 	}
@@ -331,12 +336,11 @@ func buildEntry(resp *http.Response, response *ResponseCapture, timings Timings)
 	if elapsed < 0 {
 		elapsed = 0
 	}
-	requestVersion := resp.Proto
-	if request.request != nil && request.request.Proto != "" {
-		requestVersion = request.request.Proto
-	}
-	if requestVersion == "" {
-		requestVersion = "HTTP/1.1"
+	// Only the response has the negotiated version. The transport ignores
+	// Request.Proto and always leaves it at HTTP/1.1.
+	httpVersion := resp.Proto
+	if httpVersion == "" {
+		httpVersion = "HTTP/1.1"
 	}
 
 	requestURL := ""
@@ -350,7 +354,7 @@ func buildEntry(resp *http.Response, response *ResponseCapture, timings Timings)
 	requestObject := Request{
 		Method:      requestMethod(request.request),
 		URL:         requestURL,
-		HTTPVersion: requestVersion,
+		HTTPVersion: httpVersion,
 		Headers:     requestHeaders(request.request),
 		Cookies:     requestCookies(request.request),
 		QueryString: queryEntries(requestURL),
@@ -358,7 +362,7 @@ func buildEntry(resp *http.Response, response *ResponseCapture, timings Timings)
 		BodySize:    requestSize,
 	}
 	if request.request != nil && request.request.Body != nil && request.request.Body != http.NoBody {
-		requestObject.PostData = &PostData{MIMEType: request.request.Header.Get("Content-Type")}
+		requestObject.PostData = &PostData{MIMEType: headerText(request.request.Header.Get("Content-Type"))}
 		if requestOmitted {
 			requestObject.PostData.Comment = BodyOmittedComment
 		} else {
@@ -369,21 +373,18 @@ func buildEntry(resp *http.Response, response *ResponseCapture, timings Timings)
 	responseObject := Response{
 		Status:      resp.StatusCode,
 		StatusText:  statusText(resp),
-		HTTPVersion: resp.Proto,
+		HTTPVersion: httpVersion,
 		Headers:     responseHeadersWithTrailers(resp),
 		Cookies:     responseCookies(resp),
 		HeadersSize: -1,
 		BodySize:    timings.TransferSize,
-		RedirectURL: resp.Header.Get("Location"),
-		Content:     Content{Size: responseSize, MIMEType: resp.Header.Get("Content-Type")},
+		RedirectURL: headerText(resp.Header.Get("Location")),
+		Content:     Content{Size: responseSize, MIMEType: headerText(resp.Header.Get("Content-Type"))},
 	}
 	if responseOmitted {
 		responseObject.Content.Comment = BodyOmittedComment
 	} else {
 		responseObject.Content.setBody(responseBody, isBinaryMIME(resp.Header.Get("Content-Type")))
-	}
-	if responseObject.HTTPVersion == "" {
-		responseObject.HTTPVersion = requestVersion
 	}
 	if !timings.TransferKnown && timings.TransferSize == 0 {
 		responseObject.BodySize = -1
@@ -394,9 +395,14 @@ func buildEntry(resp *http.Response, response *ResponseCapture, timings Timings)
 		DNS:     durationMS(timings.DNS, timings.DNSKnown),
 		Connect: durationMS(timings.Connect, timings.ConnectKnown),
 		SSL:     durationMS(timings.TLS, timings.TLSKnown),
-		Send:    -1,
-		Wait:    durationMS(timings.Wait, timings.WaitKnown),
-		Receive: durationMS(timings.Receive, timings.ReceiveKnown),
+		// HAR 1.2 does not permit -1 for send, wait, and receive.
+		Send:    0,
+		Wait:    max(durationMS(timings.Wait, timings.WaitKnown), 0),
+		Receive: max(durationMS(timings.Receive, timings.ReceiveKnown), 0),
+		Comment: sendInWaitComment,
+	}
+	if !timings.WaitKnown {
+		timing.Comment = waitUnknownComment
 	}
 	return Entry{
 		StartedDateTime: started.UTC().Format(time.RFC3339Nano),
@@ -423,7 +429,7 @@ func statusText(resp *http.Response) string {
 	if status == "" {
 		status = http.StatusText(resp.StatusCode)
 	}
-	return status
+	return headerText(status)
 }
 
 func durationMS(d time.Duration, known bool) float64 {
@@ -440,7 +446,7 @@ func requestCookies(req *http.Request) []Cookie {
 	cookies := req.Cookies()
 	out := make([]Cookie, 0, len(cookies))
 	for _, cookie := range cookies {
-		out = append(out, Cookie{Name: cookie.Name, Value: cookie.Value})
+		out = append(out, Cookie{Name: headerText(cookie.Name), Value: headerText(cookie.Value)})
 	}
 	return out
 }
@@ -452,7 +458,11 @@ func responseCookies(resp *http.Response) []Cookie {
 	cookies := resp.Cookies()
 	out := make([]Cookie, 0, len(cookies))
 	for _, cookie := range cookies {
-		item := Cookie{Name: cookie.Name, Value: cookie.Value, Path: cookie.Path, Domain: cookie.Domain, HttpOnly: cookie.HttpOnly, Secure: cookie.Secure}
+		item := Cookie{
+			Name: headerText(cookie.Name), Value: headerText(cookie.Value),
+			Path: headerText(cookie.Path), Domain: headerText(cookie.Domain),
+			HttpOnly: cookie.HttpOnly, Secure: cookie.Secure,
+		}
 		if !cookie.Expires.IsZero() {
 			item.Expires = cookie.Expires.UTC().Format(time.RFC3339)
 		}
@@ -484,7 +494,7 @@ func responseHeadersWithTrailers(resp *http.Response) []NameValue {
 	// trailers available without pretending they were initial headers.
 	for name, values := range resp.Trailer {
 		for _, value := range values {
-			out = append(out, NameValue{Name: name, Value: value})
+			out = append(out, NameValue{Name: name, Value: headerText(value)})
 		}
 	}
 	return out
@@ -497,10 +507,23 @@ func headers(h http.Header) []NameValue {
 	out := make([]NameValue, 0, len(h))
 	for name, values := range h {
 		for _, value := range values {
-			out = append(out, NameValue{Name: name, Value: value})
+			out = append(out, NameValue{Name: name, Value: headerText(value)})
 		}
 	}
 	return out
+}
+
+// headerText returns a header value as UTF-8. A value that is not UTF-8 is
+// read as ISO-8859-1, the historical encoding of HTTP header values.
+func headerText(value string) string {
+	if utf8.ValidString(value) {
+		return value
+	}
+	runes := make([]rune, len(value))
+	for i := range len(value) {
+		runes[i] = rune(value[i])
+	}
+	return string(runes)
 }
 
 func queryEntries(rawURL string) []NameValue {
@@ -512,17 +535,19 @@ func queryEntries(rawURL string) []NameValue {
 	out := make([]NameValue, 0, len(parts))
 	for _, part := range parts {
 		key, value, _ := strings.Cut(part, "=")
-		key, err = url.QueryUnescape(key)
-		if err != nil {
-			key = part
-		}
-		value, err = url.QueryUnescape(value)
-		if err != nil {
-			value = ""
-		}
-		out = append(out, NameValue{Name: key, Value: value})
+		out = append(out, NameValue{Name: queryText(key), Value: queryText(value)})
 	}
 	return out
+}
+
+// queryText decodes a query name or value. It returns raw unchanged when raw
+// has a malformed escape or does not decode to text.
+func queryText(raw string) string {
+	text, err := url.QueryUnescape(raw)
+	if err != nil || !utf8.ValidString(text) {
+		return raw
+	}
+	return text
 }
 
 func creator() Creator { return Creator{Name: "fetch", Version: core.Version} }
@@ -606,6 +631,7 @@ type TimingsHAR struct {
 	Send    float64 `json:"send"`
 	Wait    float64 `json:"wait"`
 	Receive float64 `json:"receive"`
+	Comment string  `json:"comment,omitempty"`
 }
 
 func (p *PostData) setBody(data []byte, forceBinary bool) {

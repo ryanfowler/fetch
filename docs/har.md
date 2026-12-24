@@ -10,7 +10,15 @@ fetch --har request.har -o response.bin https://example.com/download
 
 The file records the final effective exchange after redirects, retries, and
 Digest authentication. Request and response headers retain duplicate values.
-Timing fields that are not available are `-1`.
+The `blocked`, `dns`, `connect`, and `ssl` timing fields are `-1` when they are
+not available. HAR 1.2 does not permit `-1` for `send`, `wait`, and `receive`.
+`wait` starts when the connection is ready, so it includes the time to send the
+request. `send` is always `0`, because `fetch` does not measure it separately.
+The `comment` field of the timings says this, and also says when `wait` is `0`
+because it is not available. `receive` is `0` when it is not available.
+
+Header values that are not UTF-8 are read as ISO-8859-1. Query names and values
+that cannot be decoded are stored as they are in the URL.
 
 Request and response bodies are captured through a bounded streaming tee. Each
 body is limited to 16 MiB. UTF-8 text is stored as `text`; binary data is stored

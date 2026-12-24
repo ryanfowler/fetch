@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -132,5 +133,81 @@ func TestRecorderOmitsBodiesOverLimit(t *testing.T) {
 	}
 	if !bytes.Contains(data, []byte(BodyOmittedComment)) {
 		t.Fatalf("HAR does not contain omission comment")
+	}
+}
+
+func TestBuildEntryKeepsTextThatIsNotUTF8(t *testing.T) {
+	recorder, err := New(filepath.Join(t.TempDir(), "capture.har"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recorder.Close()
+
+	req := &http.Request{
+		Method: "GET", Proto: "HTTP/1.1", Header: http.Header{"X-Name": {"\xe9"}, "Cookie": {"a=\xe9"}},
+		URL: &url.URL{Scheme: "https", Host: "example.test", RawQuery: "d=100%&%zz=%41&b=%ff&c=%C3%A9&raw=\xff"},
+	}
+	recorder.ObserveRequest(req)
+	resp := &http.Response{
+		StatusCode: 302, Status: "302 Trouv\xe9", Proto: "HTTP/2.0", Request: req, Body: http.NoBody,
+		Header:  http.Header{"Content-Disposition": {"caf\xe9.txt", "café.txt"}, "Location": {"/\xe9"}, "Set-Cookie": {"b=x; Path=/\xe9"}},
+		Trailer: http.Header{"X-Trailer": {"\xfc"}},
+	}
+	if err := recorder.Finalize(resp, nil, Timings{}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(recorder.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Log struct {
+			Entries []Entry `json:"entries"`
+		} `json:"log"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	entry := document.Log.Entries[0]
+
+	if entry.Request.HTTPVersion != "HTTP/2.0" || entry.Response.HTTPVersion != "HTTP/2.0" {
+		t.Errorf("versions = %q, %q, want HTTP/2.0", entry.Request.HTTPVersion, entry.Response.HTTPVersion)
+	}
+	if entry.Response.StatusText != "Trouvé" || entry.Response.RedirectURL != "/é" {
+		t.Errorf("status text = %q, redirect URL = %q", entry.Response.StatusText, entry.Response.RedirectURL)
+	}
+	for _, want := range []NameValue{{"X-Name", "é"}, {"Cookie", "a=é"}} {
+		if !slices.Contains(entry.Request.Headers, want) {
+			t.Errorf("request headers = %q, want %q", entry.Request.Headers, want)
+		}
+	}
+	for _, want := range []NameValue{{"Content-Disposition", "café.txt"}, {"Location", "/é"}, {"X-Trailer", "ü"}} {
+		if !slices.Contains(entry.Response.Headers, want) {
+			t.Errorf("response headers = %q, want %q", entry.Response.Headers, want)
+		}
+	}
+	if slices.Contains(entry.Response.Headers, NameValue{"Content-Disposition", "cafÃ©.txt"}) {
+		t.Error("a UTF-8 header value was decoded as ISO-8859-1")
+	}
+	wantQuery := []NameValue{{"d", "100%"}, {"%zz", "A"}, {"b", "%ff"}, {"c", "é"}, {"raw", "\uFFFD"}}
+	if !slices.Equal(entry.Request.QueryString, wantQuery) {
+		t.Errorf("query = %q, want %q", entry.Request.QueryString, wantQuery)
+	}
+}
+
+func TestTimingsAreValidHAR(t *testing.T) {
+	resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
+	capture := &ResponseCapture{body: newBodyCapture(1)}
+
+	got := buildEntry(resp, capture, Timings{}).Timings
+	want := TimingsHAR{Blocked: -1, DNS: -1, Connect: -1, SSL: -1, Comment: waitUnknownComment}
+	if got != want {
+		t.Errorf("timings without measurements = %+v, want %+v", got, want)
+	}
+
+	got = buildEntry(resp, capture, Timings{Wait: 2 * time.Millisecond, WaitKnown: true}).Timings
+	want.Wait, want.Comment = 2, sendInWaitComment
+	if got != want {
+		t.Errorf("timings with wait = %+v, want %+v", got, want)
 	}
 }
