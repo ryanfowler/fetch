@@ -355,6 +355,37 @@ func TestQuerySystemTypeKeepsTimeForLaterNameservers(t *testing.T) {
 	}
 }
 
+func TestQuerySystemTypeReportsTransportOfResponder(t *testing.T) {
+	truncating, tcp := newUDPAndTCPTestServer(t)
+	defer truncating.close()
+	_ = tcp.Close() // The TCP fallback fails.
+	go func() {
+		query, client, err := truncating.readQuery()
+		if err != nil {
+			return
+		}
+		message, err := DecodeMessage(query)
+		if err != nil {
+			return
+		}
+		response := responsePacket(query, message.Header.ID, message.Questions[0], nil)
+		_, _ = truncating.udp.WriteToUDP(withTruncatedFlag(response), client)
+	}()
+	server := startUDPResponder(t, 0, 0)
+
+	_, metadata, err := QuerySystemTypeDetailed(t.Context(), SystemResolverPolicy{
+		Nameservers: []string{truncating.addr(), server},
+		Attempts:    1,
+		Timeout:     5 * time.Second,
+	}, "example.com", dnsTypeA)
+	if err != nil || metadata.Server != server {
+		t.Fatalf("responder = %q, error = %v; want %q", metadata.Server, err, server)
+	}
+	if metadata.Transport != TransportUDP || !metadata.TCPFallback {
+		t.Fatalf("metadata = %+v, want UDP after a TCP fallback of the first nameserver", metadata)
+	}
+}
+
 func TestQuerySystemTypeFailsOverAfterServerFailure(t *testing.T) {
 	for _, rcode := range []byte{rcodeServFail, rcodeNotImp, rcodeRefused} {
 		t.Run(RCodeName(uint16(rcode)), func(t *testing.T) {
