@@ -38,6 +38,7 @@ type Client struct {
 	maxRedirects   int
 	initErr        error
 	proxy          *url.URL
+	unixSocket     bool
 	httpVersion    core.HTTPVersion
 	echMode        core.ECHMode
 	resolver       *resolver.Resolver
@@ -231,12 +232,6 @@ func NewClient(cfg ClientConfig) *Client {
 	})
 	dialer := NewResolverDialer(res, cfg.ConnectTimeout)
 	baseDial := dialer.DialContext
-	if cfg.UnixSocket != "" {
-		baseDial = func(ctx context.Context, network, address string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", cfg.UnixSocket)
-		}
-	}
 
 	// Create the http.RoundTripper based on the configured HTTP version. A
 	// WebTransport client uses this Client only for request construction and
@@ -244,6 +239,8 @@ func NewClient(cfg ClientConfig) *Client {
 	var transport http.RoundTripper
 	if cfg.WebTransport {
 		transport = &http.Transport{}
+	} else if cfg.UnixSocket != "" {
+		transport = newUnixSocketTransport(cfg, tlsConfig)
 	} else {
 		switch cfg.HTTP {
 		case core.HTTP2:
@@ -347,10 +344,10 @@ func NewClient(cfg ClientConfig) *Client {
 				transport = &proxyTransport{base: rt, selectProxy: proxy}
 			}
 			// Automatic HTTP/3 is only safe for direct HTTPS requests. The
-			// wrapper delegates HTTP, proxy, and Unix-socket requests to this
-			// ordinary transport, and prepares exactly one complete TCP/TLS or
+			// wrapper delegates HTTP and proxy requests to this ordinary
+			// transport, and prepares exactly one complete TCP/TLS or
 			// QUIC connection before sending an eligible request.
-			if cfg.HTTP == core.HTTPDefault && cfg.Proxy == nil && cfg.UnixSocket == "" {
+			if cfg.HTTP == core.HTTPDefault && cfg.Proxy == nil {
 				// Environment-selected proxies are not eligible for automatic H3.
 				// Keep the ordinary transport visible in that case so proxy setup
 				// remains the single source of truth.
@@ -367,6 +364,17 @@ func NewClient(cfg ClientConfig) *Client {
 	// without a jar: net/http otherwise forwards manually supplied Cookie
 	// headers after CheckRedirect returns.
 	client := &http.Client{Transport: &redirectCredentialTransport{base: transport}}
+	c := &Client{
+		c:              client,
+		proxy:          cfg.Proxy,
+		unixSocket:     cfg.UnixSocket != "",
+		httpVersion:    cfg.HTTP,
+		echMode:        cfg.ECH,
+		resolver:       res,
+		tlsConfig:      tlsConfig.Clone(),
+		connectTimeout: cfg.ConnectTimeout,
+		webTransport:   cfg.WebTransport,
+	}
 	maxRedirects := 10
 	if cfg.Redirects != nil {
 		maxRedirects = *cfg.Redirects
@@ -389,16 +397,10 @@ func NewClient(cfg ClientConfig) *Client {
 			}
 		}
 
-		// HTTP/2 has its own proxy-aware dialer. HTTP/3 still has no
-		// supported proxy path; reject it before any connection attempt.
-		if cfg.HTTP == core.HTTP3 {
-			proxy, err := ProxyForURL(cfg.Proxy, req.URL)
-			if err != nil {
-				return err
-			}
-			if proxy != nil {
-				return errors.New("HTTP/3 cannot be used with a proxy")
-			}
+		// Proxy selection is per URL, so a redirect can select a proxy that
+		// the initial request did not use.
+		if err := c.validateProxy(req.URL); err != nil {
+			return err
 		}
 		redirectMetadata := captureRedirectMetadata(req, via)
 
@@ -468,13 +470,17 @@ func NewClient(cfg ClientConfig) *Client {
 	}
 
 	var initErr error
-	if useUnifiedProxyTransport(cfg.Proxy) {
+	if cfg.UnixSocket == "" && useUnifiedProxyTransport(cfg.Proxy) {
 		// DoH is constructed by the resolver before the application transport
 		// exists. Replace it now so HTTPS proxy verification and SOCKS
 		// hostname semantics are shared with ordinary requests. Proxy
 		// endpoints themselves use platform bootstrap to avoid resolving a
 		// DoH proxy through that same DoH endpoint.
-		dohTransport := newUnifiedProxyTransport(cfg, baseDial, res, tlsConfig)
+		// The ECH policy applies to the origin. A DoH endpoint cannot discover
+		// its own ECH configuration through itself.
+		dohCfg := cfg
+		dohCfg.ECH = core.ECHOff
+		dohTransport := newUnifiedProxyTransport(dohCfg, baseDial, res, tlsConfig)
 		dohTransport.proxyBase = func(ctx context.Context, network, address string) (net.Conn, error) {
 			var dialer net.Dialer
 			return dialer.DialContext(ctx, network, address)
@@ -484,7 +490,9 @@ func NewClient(cfg ClientConfig) *Client {
 			initErr = setErr
 		}
 	}
-	if (cfg.HTTP == core.HTTP3 || cfg.WebTransport) && cfg.Proxy != nil {
+	if cfg.UnixSocket != "" && cfg.HTTP == core.HTTP3 {
+		initErr = errors.New("HTTP/3 cannot be used with a Unix socket")
+	} else if (cfg.HTTP == core.HTTP3 || cfg.WebTransport) && cfg.Proxy != nil {
 		initErr = errors.New("HTTP/3 cannot be used with a proxy")
 	}
 	if initErr == nil {
@@ -503,18 +511,9 @@ func NewClient(cfg ClientConfig) *Client {
 	if initErr == nil && cfg.HTTP == core.HTTP3 && cfg.TLSMax != 0 && cfg.TLSMax < tls.VersionTLS13 {
 		initErr = errors.New("HTTP/3 requires max-tls 1.3 or higher")
 	}
-	return &Client{
-		c:              client,
-		maxRedirects:   maxRedirects,
-		initErr:        initErr,
-		proxy:          cfg.Proxy,
-		httpVersion:    cfg.HTTP,
-		echMode:        cfg.ECH,
-		resolver:       res,
-		tlsConfig:      tlsConfig.Clone(),
-		connectTimeout: cfg.ConnectTimeout,
-		webTransport:   cfg.WebTransport,
-	}
+	c.maxRedirects = maxRedirects
+	c.initErr = initErr
+	return c
 }
 
 // connectDeadlineConn keeps the connection-establishment deadline after the
@@ -947,6 +946,18 @@ func (c *Client) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, e
 	return net.DefaultResolver.LookupIPAddr(ctx, host)
 }
 
+// SelectProxy applies this client's proxy policy to target. A Unix socket
+// replaces every proxy.
+func (c *Client) SelectProxy(target *url.URL) (ProxyDecision, error) {
+	if c == nil {
+		return SelectProxy(nil, target)
+	}
+	if c.unixSocket {
+		return ProxyDecision{Source: "direct", Bypassed: true, BypassReason: "Unix socket"}, nil
+	}
+	return SelectProxy(c.proxy, target)
+}
+
 // UsesProxy reports whether requests for target use a configured proxy.
 // Callers that inspect the peer connection must account for the proxy because
 // the peer is then the proxy, not the requested origin.
@@ -954,8 +965,8 @@ func (c *Client) UsesProxy(target *url.URL) bool {
 	if c == nil || target == nil {
 		return false
 	}
-	proxy, err := ProxyForURL(c.proxy, target)
-	return err == nil && proxy != nil
+	decision, err := c.SelectProxy(target)
+	return err == nil && decision.URL != nil
 }
 
 // ResolverProvenance identifies the resolver policy used by this client. It
@@ -2184,14 +2195,20 @@ func (c *Client) ValidateTransport(req *http.Request) error {
 	if req == nil || req.URL == nil {
 		return errors.New("request URL is required")
 	}
-	proxy, err := ProxyForURL(c.proxy, req.URL)
-	if err != nil {
+	return c.validateProxy(req.URL)
+}
+
+// validateProxy rejects a proxy for target when the configured policy has no
+// supported path through one.
+func (c *Client) validateProxy(target *url.URL) error {
+	decision, err := c.SelectProxy(target)
+	if err != nil || decision.URL == nil {
 		return err
 	}
-	if c.echMode != core.ECHUnknown && c.echMode != core.ECHOff && proxy != nil {
+	if c.echMode != core.ECHUnknown && c.echMode != core.ECHOff {
 		return errors.New("ECH is not available through a proxy")
 	}
-	if c.httpVersion == core.HTTP3 && proxy != nil {
+	if c.httpVersion == core.HTTP3 {
 		return errors.New("HTTP/3 cannot be used with a proxy")
 	}
 	return nil

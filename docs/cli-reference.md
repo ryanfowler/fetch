@@ -633,7 +633,9 @@ fetch --resolve '*:443:192.0.2.10' https://example.com
 
 ### `--unix PATH`
 
-Make request over a Unix domain socket. Unix-like systems only.
+Make request over a Unix domain socket. Unix-like systems only. This option
+ignores all proxies, including `--proxy` and proxy environment variables.
+`--ech auto` uses ordinary TLS on the socket, and `--ech on` fails for HTTPS.
 
 ```sh
 fetch --unix /var/run/docker.sock http://unix/containers/json

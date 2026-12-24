@@ -267,6 +267,27 @@ func TestSOCKS5AndSOCKS5HAddressSemantics(t *testing.T) {
 	}
 }
 
+func TestSOCKS5HostnameDestination(t *testing.T) {
+	for host, want := range map[string]string{
+		"My_Service":             "my_service",
+		"r3---sn-abc.example.":   "r3---sn-abc.example",
+		"b\u00fccher.example":    "xn--bcher-kva.example",
+		".":                      "",
+		"a..example":             "",
+		"a\r\nb":                 "",
+		"a b":                    "",
+		"a/b":                    "",
+		strings.Repeat("a", 64):  "",
+		"\u3000.example":         "",
+		strings.Repeat("a", 256): "",
+	} {
+		destination, err := hostnameSOCKSDestination(host, 80)
+		if string(destination.addr) != want || (err == nil) != (want != "") {
+			t.Errorf("destination for %q = %q, %v, want %q", host, destination.addr, err, want)
+		}
+	}
+}
+
 func TestSOCKS5LocalResolutionUsesConfiguredResolver(t *testing.T) {
 	proxyURL := &url.URL{Scheme: "socks5", Host: "127.0.0.1:1"}
 	res := resolverForTest(t)

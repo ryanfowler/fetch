@@ -189,6 +189,7 @@ precedence over lowercase names. `HTTP_PROXY` is ignored when `REQUEST_METHOD`
 is set. Explicit `--proxy` and configuration values take precedence over the
 environment. `NO_PROXY` entries may be `*`, exact hosts, domain suffixes,
 IP literals, CIDR ranges, or entries with a port. Invalid entries are ignored.
+Host names can contain underscores, such as `my_service`.
 
 ```sh
 export HTTP_PROXY="http://proxy.example.com:8080"
@@ -231,6 +232,12 @@ fetch --unix ~/myapp.sock http://localhost/health
 ```
 
 **Note**: The hostname in the URL is ignored when using Unix sockets; the socket path determines the destination.
+
+`--unix` ignores all proxies: `--proxy`, the `proxy` configuration option, proxy
+environment variables, and system proxy settings. It does not use DNS, and
+`--http 3` is an error.
+With `--ech auto`, HTTPS requests over the socket use ordinary TLS. With
+`--ech on`, they fail.
 
 ## HTTP Versions
 

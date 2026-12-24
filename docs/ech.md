@@ -14,8 +14,13 @@ Control it with `--ech off|auto|on`.
 
 ECH requires TLS 1.3. Explicit TLS 1.2 bounds are rejected. `--ech on` cannot
 be combined with forced HTTP/3 because acceptance must be verified over the
-TCP TLS path. ECH is not used through proxies or cleartext HTTP/2. Automatic
-HTTP version selection uses TCP when hard ECH is requested.
+TCP TLS path. ECH is not used through proxies or cleartext HTTP/2. A request or
+redirect that needs a proxy fails when ECH is `auto` or `on`. A proxy setting
+that does not apply to the URL does not change the ECH mode. Automatic HTTP
+version selection uses TCP when hard ECH is requested.
+
+ECH is not available over a Unix socket. With `--unix`, `auto` uses ordinary TLS
+on the socket, and `on` fails for HTTPS requests.
 
 ## Discovery and downgrade safety
 

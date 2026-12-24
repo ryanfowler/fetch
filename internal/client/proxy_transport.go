@@ -13,11 +13,9 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ryanfowler/fetch/internal/resolver"
-	"golang.org/x/net/idna"
 )
 
 // httpsProxyAsHTTP makes net/http use its ordinary HTTP proxy path. The
@@ -95,63 +93,69 @@ func newSOCKS5Dialer(base func(context.Context, string, string) (net.Conn, error
 		if network != "tcp" {
 			return nil, fmt.Errorf("SOCKS5 proxy does not support network %q", network)
 		}
-		connectCtx, cancel := connectContext(ctx, timeout, "SOCKS5 proxy connect")
-		defer cancel()
-		host, portText, err := net.SplitHostPort(address)
+		connectCtx, endAttempt := connectContext(ctx, timeout, "SOCKS5 proxy connect")
+		conn, err := dialSOCKSTarget(connectCtx, base, res, proxy, localResolve, address)
 		if err != nil {
-			return nil, fmt.Errorf("SOCKS5 destination %q: %w", address, err)
+			endAttempt()
+			return nil, err
 		}
-		port, err := strconv.ParseUint(portText, 10, 16)
-		if err != nil || port == 0 {
-			return nil, fmt.Errorf("SOCKS5 destination has invalid port %q", portText)
-		}
-
-		if localResolve {
-			if res == nil {
-				return nil, errors.New("SOCKS5 local resolution is unavailable")
-			}
-			// Use the same resolver-aware race coordinator as direct HTTP
-			// connections. The attempt callback owns the SOCKS protocol, while
-			// DNS, family preference, cancellation, and loser cleanup remain in
-			// one place.
-			dialer := NewResolverDialer(res, timeout)
-			result, dialErr := dialer.Dial(connectCtx, DialRequest{
-				Network: network,
-				Host:    host,
-				Port:    portText,
-				Mode:    DialSOCKS5,
-				Attempt: func(attemptCtx context.Context, _ string, ip net.IPAddr) (net.Conn, error) {
-					return dialSOCKSConnection(attemptCtx, base, proxy, ipSOCKSDestination(ip.IP, uint16(port)), 0)
-				},
-			})
-			if dialErr != nil {
-				return nil, fmt.Errorf("SOCKS5 local lookup %s: %w", host, dialErr)
-			}
-			return result.Conn, nil
-		}
-
-		var destination socksDestination
-		if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
-			destination = ipSOCKSDestination(ip, uint16(port))
-		} else {
-			destination, err = hostnameSOCKSDestination(host, uint16(port))
-			if err != nil {
-				return nil, err
-			}
-		}
-		return dialSOCKSConnection(connectCtx, base, proxy, destination, 0)
+		// net/http performs origin TLS after DialContext returns. Retain the
+		// establishment deadline and the attempt until its first application
+		// write clears them.
+		return newConnectDeadlineConn(conn, connectCtx, endAttempt), nil
 	}
 }
 
-func dialSOCKSConnection(ctx context.Context, base func(context.Context, string, string) (net.Conn, error), proxy *url.URL, destination socksDestination, timeout time.Duration) (net.Conn, error) {
-	connectCtx, endAttempt := connectContext(ctx, timeout, "SOCKS5 proxy connect")
-	handedOff := false
-	defer func() {
-		if !handedOff {
-			endAttempt()
+// dialSOCKSTarget connects to address through the proxy. ctx carries the
+// connection budget.
+func dialSOCKSTarget(ctx context.Context, base func(context.Context, string, string) (net.Conn, error), res *resolver.Resolver, proxy *url.URL, localResolve bool, address string) (net.Conn, error) {
+	host, portText, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("SOCKS5 destination %q: %w", address, err)
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || port == 0 {
+		return nil, fmt.Errorf("SOCKS5 destination has invalid port %q", portText)
+	}
+
+	if localResolve {
+		if res == nil {
+			return nil, errors.New("SOCKS5 local resolution is unavailable")
 		}
-	}()
-	proxyConn, err := base(connectCtx, "tcp", canonicalProxyAddress(proxy))
+		// Use the same resolver-aware race coordinator as direct HTTP
+		// connections. The attempt callback owns the SOCKS protocol, while
+		// DNS, family preference, cancellation, and loser cleanup remain in
+		// one place.
+		dialer := NewResolverDialer(res, 0)
+		result, dialErr := dialer.Dial(ctx, DialRequest{
+			Network: "tcp",
+			Host:    host,
+			Port:    portText,
+			Mode:    DialSOCKS5,
+			Attempt: func(attemptCtx context.Context, _ string, ip net.IPAddr) (net.Conn, error) {
+				return dialSOCKSConnection(attemptCtx, base, proxy, ipSOCKSDestination(ip.IP, uint16(port)))
+			},
+		})
+		if dialErr != nil {
+			return nil, fmt.Errorf("SOCKS5 local lookup %s: %w", host, dialErr)
+		}
+		return result.Conn, nil
+	}
+
+	var destination socksDestination
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+		destination = ipSOCKSDestination(ip, uint16(port))
+	} else {
+		destination, err = hostnameSOCKSDestination(host, uint16(port))
+		if err != nil {
+			return nil, err
+		}
+	}
+	return dialSOCKSConnection(ctx, base, proxy, destination)
+}
+
+func dialSOCKSConnection(ctx context.Context, base func(context.Context, string, string) (net.Conn, error), proxy *url.URL, destination socksDestination) (net.Conn, error) {
+	proxyConn, err := base(ctx, "tcp", canonicalProxyAddress(proxy))
 	if err != nil {
 		return nil, err
 	}
@@ -160,21 +164,17 @@ func dialSOCKSConnection(ctx context.Context, base func(context.Context, string,
 	go func() {
 		defer close(exited)
 		select {
-		case <-connectCtx.Done():
+		case <-ctx.Done():
 			_ = proxyConn.Close()
 		case <-stop:
 		}
 	}()
-	var finishOnce sync.Once
-	finish := func() {
-		finishOnce.Do(func() {
-			close(stop)
-			<-exited
-		})
-	}
-	defer finish()
+	defer func() {
+		close(stop)
+		<-exited
+	}()
 
-	if deadline, ok := connectCtx.Deadline(); ok {
+	if deadline, ok := ctx.Deadline(); ok {
 		_ = proxyConn.SetDeadline(deadline)
 	}
 	if err := socksGreeting(proxyConn, proxy.User); err != nil {
@@ -185,14 +185,7 @@ func dialSOCKSConnection(ctx context.Context, base func(context.Context, string,
 		_ = proxyConn.Close()
 		return nil, err
 	}
-	// net/http performs origin TLS after DialContext returns. Retain the
-	// establishment deadline and the attempt until its first application
-	// write clears them.
-	// Stop the watcher first: newConnectDeadlineConn can end the attempt,
-	// which cancels connectCtx, and the watcher would then close proxyConn.
-	finish()
-	handedOff = true
-	return newConnectDeadlineConn(proxyConn, connectCtx, endAttempt), nil
+	return proxyConn, nil
 }
 
 type socksDestination struct {
@@ -209,8 +202,8 @@ func ipSOCKSDestination(ip net.IP, port uint16) socksDestination {
 }
 
 func hostnameSOCKSDestination(host string, port uint16) (socksDestination, error) {
-	ascii, err := idna.Lookup.ToASCII(strings.TrimSuffix(host, "."))
-	if err != nil || ascii == "" || len(ascii) > 255 {
+	ascii, ok := asciiHost(host)
+	if !ok || len(ascii) > 255 {
 		return socksDestination{}, fmt.Errorf("invalid SOCKS5 destination hostname %q", host)
 	}
 	return socksDestination{atyp: 3, addr: []byte(ascii), port: port}, nil

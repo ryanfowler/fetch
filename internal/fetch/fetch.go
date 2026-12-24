@@ -225,7 +225,7 @@ func fetch(ctx context.Context, r *Request) (code int, err error) {
 	// ECH discovery can be confidential only when the resolver transport is
 	// authenticated. Emit this diagnostic once here, before retries and
 	// redirects, rather than from each connection attempt.
-	if r.Verbosity >= core.VDebug && client.ECHDiscoveryNeedsWarning(r.ECH, r.URL, r.ResolverEndpoint, r.Insecure, r.Proxy) {
+	if r.Verbosity >= core.VDebug && r.UnixSocket == "" && client.ECHDiscoveryNeedsWarning(r.ECH, r.URL, r.ResolverEndpoint, r.Insecure, r.Proxy) {
 		core.WriteWarningMsgIf(r.PrinterHandle.Stderr(), "ECH discovery is using a DNS resolver whose transport is not authenticated; the resolver can observe or alter the HTTPS record", r.Verbosity == core.VSilent)
 	}
 
@@ -420,7 +420,7 @@ func fetch(ctx context.Context, r *Request) (code int, err error) {
 		errPrinter := r.PrinterHandle.Stderr()
 		printRequestMetadataWithURL(errPrinter, req, r.HTTP, r.Verbosity, r.DryRun)
 		if r.Verbosity >= core.VDebug {
-			printProxyMetadata(errPrinter, r.Proxy, req.URL)
+			printProxyMetadata(errPrinter, c, req.URL)
 		}
 
 		if r.DryRun {
