@@ -145,6 +145,79 @@ func TestParseFileRejectsDuplicateHostSectionsWithBothLines(t *testing.T) {
 	}
 }
 
+func TestHostSectionMatchesEquivalentHosts(t *testing.T) {
+	tests := []struct {
+		section string
+		hosts   []string
+	}{
+		{"example.com", []string{"example.com", "EXAMPLE.com", "example.com."}},
+		{"example.com.", []string{"example.com", "example.com."}},
+		{"bücher.example", []string{"bücher.example", "bücher.example.", "bücher。example。", "BÜCHER.example", "xn--bcher-kva.example"}},
+		{"xn--bcher-kva.example", []string{"bücher.example", "XN--BCHER-KVA.example."}},
+		{"*.bücher.example.", []string{"a.xn--bcher-kva.example", "a.b.bücher.example."}},
+		{"my_host.example", []string{"my_host.example", "MY_HOST.example."}},
+		{"127.0.0.1", []string{"127.0.0.1"}},
+		{"::1", []string{"::1", "0:0:0:0:0:0:0:1"}},
+		{"[::1]", []string{"::1"}},
+		{"[2001:DB8:0::1]", []string{"2001:db8::1"}},
+		{"fe80::1%eth0", []string{"fe80:0::1%eth0"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.section, func(t *testing.T) {
+			f, err := parseFile("test/config", "["+tt.section+"]\ncolor = off\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, host := range tt.hosts {
+				if f.HostConfig(host) == nil {
+					t.Errorf("section does not match host %q", host)
+				}
+			}
+			if f.HostConfig("other.example") != nil || f.HostConfig("::2") != nil {
+				t.Error("section matches an unrelated host")
+			}
+		})
+	}
+}
+
+func TestParseFileRejectsHostSectionsThatCannotMatch(t *testing.T) {
+	for section, want := range map[string]string{
+		"example.com:8443":    "must not contain a scheme or a port",
+		"127.0.0.1:80":        "must not contain a scheme or a port",
+		"[::1]:8443":          "must not contain a scheme or a port",
+		"*.example.com:8443":  "must not contain a scheme or a port",
+		"*.::1":               "must not contain a scheme or a port",
+		"https://example.com": "must not contain a scheme or a port",
+		"*..":                 "invalid wildcard hostname",
+		"a.*.example.com":     "invalid wildcard hostname",
+	} {
+		_, err := parseFile("test/config", "color = off\n["+section+"]\n")
+		if err == nil {
+			t.Errorf("section %q was accepted", section)
+			continue
+		}
+		for _, text := range []string{"line 2", section, want} {
+			if !strings.Contains(err.Error(), text) {
+				t.Errorf("section %q: error = %q, want substring %q", section, err, text)
+			}
+		}
+	}
+}
+
+func TestParseFileRejectsEquivalentHostSections(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"example.com", "example.com."},
+		{"bücher.example", "xn--bcher-kva.example"},
+		{"*.bücher.example", "*.xn--bcher-kva.example"},
+		{"::1", "[0:0::1]"},
+	} {
+		_, err := parseFile("test/config", "["+pair[0]+"]\n["+pair[1]+"]\n")
+		if err == nil || !strings.Contains(err.Error(), "duplicate host section") || !strings.Contains(err.Error(), "lines 1 and 2") {
+			t.Errorf("sections %q error = %v, want a duplicate section error", pair, err)
+		}
+	}
+}
+
 func TestGetConfigFileExplicitMissingPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "fetch.conf")
 	_, _, err := getConfigFile(path)

@@ -240,7 +240,7 @@ func main() {
 		MethodExplicit:   app.OptionWasExplicit("method"),
 		Multipart:        multipart.NewMultipart(app.Multipart),
 		NoEncode:         getValue(app.Cfg.NoEncode),
-		NoPager:          app.Cfg.Pager == core.PagerUnknown && getValue(app.Cfg.NoPager),
+		NoPager:          getValue(app.Cfg.NoPager),
 		Pager:            app.Cfg.Pager,
 		Output:           app.Output,
 		PrinterHandle:    handle,
@@ -501,7 +501,7 @@ func printVerboseHelp(ctx context.Context, app *cli.App) int {
 		data = append(data, '\n')
 	}
 	mode := app.Cfg.Pager
-	if app.Cfg.Pager == core.PagerUnknown && getValue(app.Cfg.NoPager) {
+	if getValue(app.Cfg.NoPager) {
 		mode = core.PagerOff
 	}
 	if err := pager.WriteTextContext(ctx, data, mode, core.IsStdoutTerm); err != nil {

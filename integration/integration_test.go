@@ -194,6 +194,44 @@ func TestMain(t *testing.T) {
 		assertBufContains(t, res.stdout, "\x1b[")
 	})
 
+	t.Run("config no-pager", func(t *testing.T) {
+		t.Parallel()
+		server := startServer(func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, "body")
+		})
+		defer server.Close()
+
+		// A pager that does not exist makes each use of the pager an error.
+		env := []string{"PAGER=fetch-test-missing-pager"}
+		for _, test := range []struct {
+			config  string
+			args    []string
+			wantErr bool
+		}{
+			{config: "pager = on\n", wantErr: true},
+			{config: "pager = on\n[127.0.0.1]\nno-pager = true\n"},
+			{config: "pager = on\nno-pager = true\n"},
+			{config: "no-pager = true\n[127.0.0.1]\npager = on\n", wantErr: true},
+			{config: "no-pager = true\n", args: []string{"--pager", "on"}, wantErr: true},
+			{config: "pager = on\n", args: []string{"--no-pager"}},
+		} {
+			path := filepath.Join(t.TempDir(), "config")
+			if err := os.WriteFile(path, []byte(test.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := append([]string{"--config", path, server.URL}, test.args...)
+			res := runFetchOpts(t, fetchPath, fetchOpts{env: env}, args...)
+			if test.wantErr {
+				assertExitCode(t, 1, res)
+				assertBufContains(t, res.stderr, "unable to start pager")
+				continue
+			}
+			assertExitCode(t, 0, res)
+			assertBufContains(t, res.stdout, "body")
+			assertBufNotContains(t, res.stderr, "pager")
+		}
+	})
+
 	t.Run("metadata commands use best-effort config", func(t *testing.T) {
 		t.Parallel()
 		path := filepath.Join(t.TempDir(), "config")

@@ -170,8 +170,10 @@ Configure Encrypted ClientHello behavior.
 **Type**: String
 **Values**: `auto`, `on`, `off`
 
-Select automatic, forced, or disabled paging. The legacy `no-pager` boolean
-remains supported and disables paging when true.
+Select automatic, forced, or disabled paging. `pager` and `no-pager` control
+the same behavior. A `pager` mode from a higher-precedence scope, such as the
+`--pager` flag or a host section, overrides `no-pager`. In one scope,
+`no-pager = true` overrides `pager`.
 
 #### `sort-headers`
 
@@ -186,7 +188,9 @@ duplicate values remain deterministic in CLI output.
 **Type**: Boolean
 **Default**: `false`
 
-Disable piping output through a pager like `less`.
+Disable piping output through a pager like `less`. This is equivalent to
+`pager = off`. It overrides a `pager` mode from the same scope and from a
+lower-precedence scope.
 
 ```ini
 # Disable pager
@@ -691,6 +695,14 @@ header = X-API-Key: admin-key
 ### Host Section Rules
 
 - Section names should be the exact hostname (without protocol or path), or a wildcard pattern like `*.domain.com`
+- Do not add a port or a scheme. A name such as `example.com:8443` is an error.
+  A section applies to all ports of its host
+- Write an IPv6 address with or without brackets: `[::1]` or `[[::1]]`
+- `fetch` compares section names and request hosts in one standard form. Letter
+  case, a final dot, Unicode or punycode spelling, and different spellings of
+  an IPv6 address do not change the result
+- Two sections for the same host are an error, also when their spelling is
+  different. The error shows both line numbers
 - Host-specific settings override global settings
 - Command-line flags override both global and host-specific settings
 - Multiple headers and query parameters are merged in global, host-specific,
@@ -771,6 +783,8 @@ Validation errors may include:
 - Invalid values for specific options (e.g., `color = invalid`)
 - Malformed key=value pairs
 - Empty host section names `[]`
+- Host section names with a port or a scheme
+- Two sections for the same host
 
 ## Best Practices
 
