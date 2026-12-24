@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/ryanfowler/fetch/internal/core"
@@ -31,10 +33,19 @@ func FormatXML(buf []byte, w *core.Printer) error {
 func formatXML(buf []byte, w *core.Printer) error {
 	dec := xml.NewDecoder(bytes.NewReader(buf))
 
-	var stack []bool
+	// RawToken keeps namespace prefixes, which Token replaces with URLs. It
+	// does not check that the tags match, so the stack does.
+	type element struct {
+		name     string
+		hasChild bool
+	}
+	var stack []element
 	for {
-		tok, err := dec.Token()
+		tok, err := dec.RawToken()
 		if errors.Is(err, io.EOF) {
+			if len(stack) > 0 {
+				return fmt.Errorf("invalid XML: element <%s> is not closed", stack[len(stack)-1].name)
+			}
 			return nil
 		}
 		if err != nil {
@@ -47,19 +58,20 @@ func formatXML(buf []byte, w *core.Printer) error {
 			if len(stack) >= core.MaxFormatterNestingDepth {
 				return core.LimitError{Subsystem: "XML nesting depth", Limit: core.MaxFormatterNestingDepth}
 			}
-			if len(stack) > 0 && !stack[len(stack)-1] {
+			if len(stack) > 0 && !stack[len(stack)-1].hasChild {
 				w.WriteString("\n")
 			}
 			writeIndent(w, len(stack))
 			w.WriteString("<")
-			writeXMLTagName(w, t.Name.Local)
+			name := xmlName(t.Name)
+			writeXMLTagName(w, name)
 			if len(t.Attr) > 0 {
 				w.WriteString(" ")
 				for i, attr := range t.Attr {
 					if i > 0 {
 						w.WriteString(" ")
 					}
-					writeXMLAttrName(w, attr.Name.Local)
+					writeXMLAttrName(w, xmlName(attr.Name))
 					w.WriteString("=\"")
 					writeXMLAttrVal(w, attr.Value)
 					w.WriteString("\"")
@@ -68,27 +80,23 @@ func formatXML(buf []byte, w *core.Printer) error {
 			w.WriteString(">")
 
 			if len(stack) > 0 {
-				stack[len(stack)-1] = true
+				stack[len(stack)-1].hasChild = true
 			}
-			stack = append(stack, false)
+			stack = append(stack, element{name: name})
 		case xml.EndElement:
-			if len(stack) == 0 {
-				// Malformed XML: more closing tags than opening tags.
-				// Skip indent adjustment, just write the closing tag.
-				w.WriteString("</")
-				writeXMLTagName(w, t.Name.Local)
-				w.WriteString(">\n")
-				continue
+			name := xmlName(t.Name)
+			if len(stack) == 0 || stack[len(stack)-1].name != name {
+				return fmt.Errorf("invalid XML: unexpected closing tag </%s>", name)
 			}
 			last := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
 
-			if last {
+			if last.hasChild {
 				writeIndent(w, len(stack))
 			}
 
 			w.WriteString("</")
-			writeXMLTagName(w, t.Name.Local)
+			writeXMLTagName(w, name)
 			w.WriteString(">\n")
 		case xml.CharData:
 			text := bytes.TrimSpace(t)
@@ -115,6 +123,15 @@ func formatXML(buf []byte, w *core.Printer) error {
 	}
 }
 
+// xmlName returns the name as it is in the source. The decoder splits it at
+// the namespace prefix.
+func xmlName(name xml.Name) string {
+	if name.Space == "" {
+		return name.Local
+	}
+	return name.Space + ":" + name.Local
+}
+
 func writeXMLTagName(p *core.Printer, s string) {
 	p.Set(core.Bold)
 	p.Set(core.Blue)
@@ -136,7 +153,19 @@ func writeXMLAttrVal(p *core.Printer, s string) {
 
 func writeXMLText(p *core.Printer, t []byte) {
 	p.Set(core.Green)
-	escapeXMLString(p, string(t))
+	// Newlines and tabs are layout in text. Only an attribute value needs
+	// them escaped, because a parser changes them to spaces there.
+	text := string(t)
+	for {
+		i := strings.IndexAny(text, "\n\t")
+		if i < 0 {
+			break
+		}
+		escapeXMLString(p, text[:i])
+		p.WriteString(text[i : i+1])
+		text = text[i+1:]
+	}
+	escapeXMLString(p, text)
 	p.Reset()
 }
 
