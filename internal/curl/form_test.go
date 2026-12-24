@@ -17,6 +17,8 @@ func TestParseFormField(t *testing.T) {
 		{`x=a=b`, formField{Name: "x", Value: "a=b"}},
 		{`x= a ;type=t/p`, formField{Name: "x", Value: "a", ContentType: "t/p"}},
 		{`x=a;b`, formField{Name: "x", Value: "a"}},
+		{`x=v;filename;type`, formField{Name: "x", Value: "v"}},
+		{`x=v;type=a/b;filename`, formField{Name: "x", Value: "v", ContentType: "a/b;filename"}},
 		{`x=v;`, formField{Name: "x", Value: "v"}},
 		{`x="a;b"`, formField{Name: "x", Value: "a;b"}},
 		{`x=" a "`, formField{Name: "x", Value: " a "}},
@@ -48,6 +50,7 @@ func TestParseFormField(t *testing.T) {
 		{`x=@-`, "stdin"},
 		{`x=<-`, "stdin"},
 		{`x=@a,b`, "multiple files"},
+		{`x=@"a,b`, "multiple files"},
 		{`x=v;headers="X: y"`, "headers parameter"},
 		{`x=v;encoder=base64`, "encoder parameter"},
 		{`x=v;type=`, "invalid type"},
@@ -78,7 +81,7 @@ func TestParseHeaderForms(t *testing.T) {
 			t.Errorf("parseHeader(%q) = %+v, %v; want %+v", tt.in, got, err, tt.want)
 		}
 	}
-	for _, in := range []string{"X", "X; v", "X;;"} {
+	for _, in := range []string{"X", "X; v", "X;;", ":", ";", " : v"} {
 		if _, err := parseHeader(in); err == nil {
 			t.Errorf("parseHeader(%q) succeeded, want an error", in)
 		}

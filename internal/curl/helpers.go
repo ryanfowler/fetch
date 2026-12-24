@@ -11,6 +11,9 @@ import (
 // a generated header, and "Name;" sends a header with an empty value.
 func parseHeader(s string) (Header, error) {
 	name, value, ok := strings.Cut(s, ":")
+	if strings.Trim(name, " \t;") == "" {
+		return Header{}, fmt.Errorf("invalid header: %q", s)
+	}
 	if !ok {
 		if name, empty := strings.CutSuffix(s, ";"); empty && !strings.Contains(name, ";") {
 			return Header{Name: strings.TrimSpace(name)}, nil
@@ -42,8 +45,8 @@ func parseFormField(s string) (formField, error) {
 		return formField{}, fmt.Errorf("-F %q: nested multipart parts are not supported", s)
 	}
 
-	quoted := strings.HasPrefix(strings.TrimLeft(rest, " \t"), `"`)
-	field.Value, rest = cutFormWord(rest)
+	var quoted bool
+	field.Value, rest, quoted = cutFormWord(rest)
 	if field.Kind != FormText && field.Value == "-" {
 		return formField{}, fmt.Errorf("-F %q: reading from stdin is not supported", s)
 	}
@@ -54,10 +57,13 @@ func parseFormField(s string) (formField, error) {
 	typeSet := false
 	for rest != "" {
 		param := strings.TrimLeft(rest[1:], " \t")
-		key, value, _ := strings.Cut(param, "=")
+		key, value, hasValue := strings.Cut(param, "=")
 		switch key = strings.ToLower(key); {
-		case key == "filename":
-			field.Filename, rest = cutFormWord(value)
+		case !hasValue && !typeSet:
+			// curl ignores a parameter without a value.
+			_, rest, _ = cutFormWord(param)
+		case hasValue && key == "filename":
+			field.Filename, rest, _ = cutFormWord(value)
 			if field.Filename == "" {
 				return formField{}, fmt.Errorf("-F %q: an empty filename is not supported", s)
 			}
@@ -68,7 +74,7 @@ func parseFormField(s string) (formField, error) {
 			if field.ContentType == "" || field.ContentType[0] == '"' {
 				return formField{}, fmt.Errorf("-F %q: invalid type", s)
 			}
-		case key == "headers" || key == "encoder":
+		case hasValue && (key == "headers" || key == "encoder"):
 			return formField{}, fmt.Errorf("-F %q: the %s parameter is not supported", s, key)
 		case typeSet:
 			// As in curl, an unknown parameter after the type is a parameter
@@ -78,7 +84,7 @@ func parseFormField(s string) (formField, error) {
 			field.ContentType += strings.TrimRight(before[:len(before)-len(rest)], " \t")
 		default:
 			// curl ignores an unknown parameter.
-			_, rest = cutFormWord(param)
+			_, rest, _ = cutFormWord(param)
 		}
 	}
 	if !httpguts.ValidHeaderFieldValue(field.ContentType) {
@@ -98,7 +104,7 @@ func cutFormParam(s string) (value, rest string) {
 // cutFormWord reads one -F word and returns the text from the next ";". As in
 // curl, a word in double quotes can contain ";", and a backslash escapes only a
 // double quote or a backslash. Other words lose their surrounding blanks.
-func cutFormWord(s string) (word, rest string) {
+func cutFormWord(s string) (word, rest string, quoted bool) {
 	trimmed := strings.TrimLeft(s, " \t")
 	if strings.HasPrefix(trimmed, `"`) {
 		var b strings.Builder
@@ -107,7 +113,7 @@ func cutFormWord(s string) (word, rest string) {
 			if c == '"' {
 				// curl ignores the text between the closing quote and ";".
 				_, rest = cutFormParam(trimmed[i+1:])
-				return b.String(), rest
+				return b.String(), rest, true
 			}
 			if c == '\\' && i+1 < len(trimmed) && (trimmed[i+1] == '"' || trimmed[i+1] == '\\') {
 				i++
@@ -118,7 +124,7 @@ func cutFormWord(s string) (word, rest string) {
 		// Without a closing quote, the word is not a quoted word.
 	}
 	word, rest = cutFormParam(trimmed)
-	return strings.TrimRight(word, " \t\r\n\v\f"), rest
+	return strings.TrimRight(word, " \t\r\n\v\f"), rest, false
 }
 
 // validateCookieValue checks if the -b/--cookie value looks like a cookie
