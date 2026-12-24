@@ -7,14 +7,30 @@ import (
 	"strings"
 )
 
-type header struct {
+// Header is one -H value.
+type Header struct {
 	Name  string
 	Value string
+	// Remove is true for the curl form "Name:". It sends no header, and it
+	// removes the header that curl would otherwise generate.
+	Remove bool
 }
 
+// FormValueKind tells how to use the value of a -F field.
+type FormValueKind uint8
+
+const (
+	FormText     FormValueKind = iota // The value is the content.
+	FormFile                          // @file: upload the file with a file name.
+	FormFileText                      // <file: send only the content of the file.
+)
+
 type formField struct {
-	Name  string
-	Value string
+	Name        string
+	Value       string // The content, or the file path for the file kinds.
+	Kind        FormValueKind
+	Filename    string // The filename= parameter, or "".
+	ContentType string // The type= parameter, or "".
 }
 
 // DataKind preserves the processing and concatenation rules of a body option.
@@ -39,7 +55,7 @@ type DataValue struct {
 type Result struct {
 	URL               string
 	Method            string
-	Headers           []header
+	Headers           []Header
 	DataValues        []DataValue
 	BasicAuth         string
 	DigestAuth        bool
@@ -115,7 +131,8 @@ func Parse(command string) (*Result, error) {
 func postProcess(r *Result) error {
 	// -G flag: data values are moved to the query string after
 	// applyFromCurl expands @file and --data-urlencode file forms.
-	if r.GetFlag && r.Method == "" {
+	// As in curl, -I still selects HEAD.
+	if r.GetFlag && !r.Head && r.Method == "" {
 		r.Method = "GET"
 	}
 
@@ -159,11 +176,11 @@ func postProcess(r *Result) error {
 	// --json in the imported command.
 	if r.jsonDefaults {
 		if !r.HasContentType {
-			r.Headers = append(r.Headers, header{Name: "Content-Type", Value: "application/json"})
+			r.Headers = append(r.Headers, Header{Name: "Content-Type", Value: "application/json"})
 			r.HasContentType = true
 		}
 		if !r.HasAccept {
-			r.Headers = append(r.Headers, header{Name: "Accept", Value: "application/json"})
+			r.Headers = append(r.Headers, Header{Name: "Accept", Value: "application/json"})
 			r.HasAccept = true
 		}
 	}

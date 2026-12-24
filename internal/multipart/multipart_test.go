@@ -8,19 +8,17 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/ryanfowler/fetch/internal/core"
 )
 
 func TestMultipart(t *testing.T) {
 	tests := []struct {
 		name   string
-		fnPre  func(*testing.T) ([]core.KeyVal[string], func())
+		fnPre  func(*testing.T) ([]Field, func())
 		fnPost func(*testing.T, *multipart.Form)
 	}{
 		{
 			name: "small json file",
-			fnPre: func(t *testing.T) ([]core.KeyVal[string], func()) {
+			fnPre: func(t *testing.T) ([]Field, func()) {
 				t.Helper()
 
 				f, err := os.CreateTemp("", "*.json")
@@ -30,7 +28,7 @@ func TestMultipart(t *testing.T) {
 				defer f.Close()
 				f.WriteString(`{"key":"val"}`)
 
-				return []core.KeyVal[string]{{Key: "key1", Val: "@" + f.Name()}}, func() {
+				return []Field{NewField("key1", "@"+f.Name())}, func() {
 					os.Remove(f.Name())
 				}
 			},
@@ -60,7 +58,7 @@ func TestMultipart(t *testing.T) {
 		},
 		{
 			name: "file uses base name in content disposition",
-			fnPre: func(t *testing.T) ([]core.KeyVal[string], func()) {
+			fnPre: func(t *testing.T) ([]Field, func()) {
 				t.Helper()
 
 				dir := t.TempDir()
@@ -72,7 +70,7 @@ func TestMultipart(t *testing.T) {
 					t.Fatalf("unable to create temp file: %s", err.Error())
 				}
 
-				return []core.KeyVal[string]{{Key: "file", Val: "@" + name}}, nil
+				return []Field{NewField("file", "@"+name)}, nil
 			},
 			fnPost: func(t *testing.T, f *multipart.Form) {
 				t.Helper()
@@ -88,7 +86,7 @@ func TestMultipart(t *testing.T) {
 		},
 		{
 			name: "file longer than 512 bytes with no extension",
-			fnPre: func(t *testing.T) ([]core.KeyVal[string], func()) {
+			fnPre: func(t *testing.T) ([]Field, func()) {
 				t.Helper()
 
 				f, err := os.CreateTemp("", "")
@@ -100,7 +98,7 @@ func TestMultipart(t *testing.T) {
 				f.WriteString("\xFF\xD8\xFF") // JPEG signature.
 				f.Write(make([]byte, 512))
 
-				return []core.KeyVal[string]{{Key: "key1", Val: "@" + f.Name()}}, func() {
+				return []Field{NewField("key1", "@"+f.Name())}, func() {
 					os.Remove(f.Name())
 				}
 			},
@@ -173,9 +171,9 @@ func TestMultipartSanitizesHeaderParameters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	data := readMultipartBody(t, NewMultipart([]core.KeyVal[string]{
-		{Key: "field\"\r\nInjected", Val: "value"},
-		{Key: "upload", Val: "@" + path},
+	data := readMultipartBody(t, NewMultipart([]Field{
+		NewField("field\"\r\nInjected", "value"),
+		NewField("upload", "@"+path),
 	}))
 	if bytes.Contains(data, []byte("name=\"field\"\r\nInjected\"")) ||
 		bytes.Contains(data, []byte(`filename="report".txt"`)) {
@@ -193,8 +191,8 @@ func TestMultipartSanitizesHeaderParameters(t *testing.T) {
 }
 
 func TestMultipartOpenReplaysWithStableBoundary(t *testing.T) {
-	mp := NewMultipart([]core.KeyVal[string]{
-		{Key: "field", Val: "value"},
+	mp := NewMultipart([]Field{
+		NewField("field", "value"),
 	})
 
 	first := readMultipartBody(t, mp)

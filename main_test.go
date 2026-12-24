@@ -16,6 +16,7 @@ import (
 	"github.com/ryanfowler/fetch/internal/config"
 	"github.com/ryanfowler/fetch/internal/core"
 	"github.com/ryanfowler/fetch/internal/format"
+	"github.com/ryanfowler/fetch/internal/multipart"
 )
 
 func TestHelpVerboseRequested(t *testing.T) {
@@ -280,7 +281,7 @@ func inspectionFlagTestApp(t *testing.T) *cli.App {
 		GRPCList:         true,
 		InspectTLS:       true,
 		Method:           "POST",
-		Multipart:        []core.KeyVal[string]{{Key: "file", Val: "path"}},
+		Multipart:        []multipart.Field{multipart.NewField("file", "path")},
 		Output:           "out.txt",
 		Range:            []string{"0-10"},
 		RemoteHeaderName: true,

@@ -3,25 +3,122 @@ package curl
 import (
 	"fmt"
 	"strings"
+
+	"golang.org/x/net/http/httpguts"
 )
 
-func parseHeader(s string) (header, error) {
+// parseHeader parses a -H value. "Name: value" sends a header, "Name:" removes
+// a generated header, and "Name;" sends a header with an empty value.
+func parseHeader(s string) (Header, error) {
 	name, value, ok := strings.Cut(s, ":")
 	if !ok {
-		return header{}, fmt.Errorf("invalid header: %q", s)
+		if name, empty := strings.CutSuffix(s, ";"); empty && !strings.Contains(name, ";") {
+			return Header{Name: strings.TrimSpace(name)}, nil
+		}
+		return Header{}, fmt.Errorf("invalid header: %q", s)
 	}
-	return header{
-		Name:  strings.TrimSpace(name),
-		Value: strings.TrimSpace(value),
+	value = strings.TrimSpace(value)
+	return Header{
+		Name:   strings.TrimSpace(name),
+		Value:  value,
+		Remove: value == "",
 	}, nil
 }
 
-func parseFormField(s string) formField {
-	name, value, _ := strings.Cut(s, "=")
-	return formField{
-		Name:  name,
-		Value: value,
+// parseFormField parses a -F value: NAME=CONTENT[;type=TYPE][;filename=NAME].
+// It returns an error for curl syntax that fetch cannot translate.
+func parseFormField(s string) (formField, error) {
+	name, rest, ok := strings.Cut(s, "=")
+	if !ok {
+		return formField{}, fmt.Errorf("invalid -F value %q: must be in the format NAME=CONTENT", s)
 	}
+	field := formField{Name: name}
+	switch {
+	case strings.HasPrefix(rest, "@"):
+		field.Kind, rest = FormFile, rest[1:]
+	case strings.HasPrefix(rest, "<"):
+		field.Kind, rest = FormFileText, rest[1:]
+	case strings.HasPrefix(rest, "("):
+		return formField{}, fmt.Errorf("-F %q: nested multipart parts are not supported", s)
+	}
+
+	quoted := strings.HasPrefix(strings.TrimLeft(rest, " \t"), `"`)
+	field.Value, rest = cutFormWord(rest)
+	if field.Kind != FormText && field.Value == "-" {
+		return formField{}, fmt.Errorf("-F %q: reading from stdin is not supported", s)
+	}
+	if field.Kind == FormFile && !quoted && strings.Contains(field.Value, ",") {
+		return formField{}, fmt.Errorf("-F %q: multiple files in one field are not supported; quote a file name that contains a comma", s)
+	}
+
+	typeSet := false
+	for rest != "" {
+		param := strings.TrimLeft(rest[1:], " \t")
+		key, value, _ := strings.Cut(param, "=")
+		switch key = strings.ToLower(key); {
+		case key == "filename":
+			field.Filename, rest = cutFormWord(value)
+			if field.Filename == "" {
+				return formField{}, fmt.Errorf("-F %q: an empty filename is not supported", s)
+			}
+		case key == "type" && !typeSet:
+			typeSet = true
+			value, rest = cutFormParam(value)
+			field.ContentType = strings.TrimSpace(value)
+			if field.ContentType == "" || field.ContentType[0] == '"' {
+				return formField{}, fmt.Errorf("-F %q: invalid type", s)
+			}
+		case key == "headers" || key == "encoder":
+			return formField{}, fmt.Errorf("-F %q: the %s parameter is not supported", s, key)
+		case typeSet:
+			// As in curl, an unknown parameter after the type is a parameter
+			// of the media type, such as charset.
+			before := rest
+			_, rest = cutFormParam(rest[1:])
+			field.ContentType += strings.TrimRight(before[:len(before)-len(rest)], " \t")
+		default:
+			// curl ignores an unknown parameter.
+			_, rest = cutFormWord(param)
+		}
+	}
+	if !httpguts.ValidHeaderFieldValue(field.ContentType) {
+		return formField{}, fmt.Errorf("-F %q: invalid type", s)
+	}
+	return field, nil
+}
+
+// cutFormParam splits s before its first ";".
+func cutFormParam(s string) (value, rest string) {
+	if i := strings.IndexByte(s, ';'); i >= 0 {
+		return s[:i], s[i:]
+	}
+	return s, ""
+}
+
+// cutFormWord reads one -F word and returns the text from the next ";". As in
+// curl, a word in double quotes can contain ";", and a backslash escapes only a
+// double quote or a backslash. Other words lose their surrounding blanks.
+func cutFormWord(s string) (word, rest string) {
+	trimmed := strings.TrimLeft(s, " \t")
+	if strings.HasPrefix(trimmed, `"`) {
+		var b strings.Builder
+		for i := 1; i < len(trimmed); i++ {
+			c := trimmed[i]
+			if c == '"' {
+				// curl ignores the text between the closing quote and ";".
+				_, rest = cutFormParam(trimmed[i+1:])
+				return b.String(), rest
+			}
+			if c == '\\' && i+1 < len(trimmed) && (trimmed[i+1] == '"' || trimmed[i+1] == '\\') {
+				i++
+				c = trimmed[i]
+			}
+			b.WriteByte(c)
+		}
+		// Without a closing quote, the word is not a quoted word.
+	}
+	word, rest = cutFormParam(trimmed)
+	return strings.TrimRight(word, " \t\r\n\v\f"), rest
 }
 
 // validateCookieValue checks if the -b/--cookie value looks like a cookie

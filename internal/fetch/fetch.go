@@ -96,6 +96,7 @@ type Request struct {
 	Proxy            *url.URL
 	QueryParams      []core.KeyVal[string]
 	Range            []string
+	RemoveHeaders    []string
 	Article          bool
 	Redirects        *int
 	RedirectSchemes  []string
@@ -295,21 +296,22 @@ func fetch(ctx context.Context, r *Request) (code int, err error) {
 		headers = grpcHeaders(r.Headers)
 	}
 	req, err := c.NewRequest(ctx, client.RequestConfig{
-		Article:     r.Article,
-		Basic:       r.Basic,
-		Bearer:      r.Bearer,
-		Compression: r.Compression,
-		ContentType: r.ContentType,
-		Data:        r.Data,
-		Form:        r.Form,
-		Headers:     headers,
-		HTTP:        r.HTTP,
-		Method:      r.Method,
-		Multipart:   r.Multipart,
-		NoEncode:    r.NoEncode,
-		QueryParams: r.QueryParams,
-		Range:       r.Range,
-		URL:         r.URL,
+		Article:       r.Article,
+		Basic:         r.Basic,
+		Bearer:        r.Bearer,
+		Compression:   r.Compression,
+		ContentType:   r.ContentType,
+		Data:          r.Data,
+		Form:          r.Form,
+		Headers:       headers,
+		HTTP:          r.HTTP,
+		Method:        r.Method,
+		Multipart:     r.Multipart,
+		NoEncode:      r.NoEncode,
+		QueryParams:   r.QueryParams,
+		Range:         r.Range,
+		RemoveHeaders: r.RemoveHeaders,
+		URL:           r.URL,
 	})
 	if err != nil {
 		return 0, err

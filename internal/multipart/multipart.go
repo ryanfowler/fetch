@@ -7,14 +7,36 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ryanfowler/fetch/internal/core"
 )
 
+// Field describes one part of a multipart form.
+type Field struct {
+	Name  string
+	Value string // The content, or the file path when File is true.
+	File  bool
+	// Filename is the filename parameter. No parameter is sent when it is empty.
+	Filename string
+	// ContentType is the media type. When it is empty and Filename is set, the
+	// type is detected. Otherwise no type is sent.
+	ContentType string
+}
+
+// NewField returns the field for the fetch syntax NAME=[@]VALUE, where "@"
+// uploads the file at the path that follows it.
+func NewField(name, value string) Field {
+	if path, ok := strings.CutPrefix(value, "@"); ok {
+		return Field{Name: name, Value: path, File: true, Filename: filepath.Base(path)}
+	}
+	return Field{Name: name, Value: value}
+}
+
 // Multipart builds replayable multipart request bodies.
 type Multipart struct {
-	fields      []core.KeyVal[string]
+	fields      []Field
 	files       []fileSnapshot
 	initErr     error
 	boundary    string
@@ -26,22 +48,22 @@ type fileSnapshot struct {
 	info os.FileInfo
 }
 
-// NewMultipart returns a Multipart using the provided key/values.
-func NewMultipart(kvs []core.KeyVal[string]) *Multipart {
-	if len(kvs) == 0 {
+// NewMultipart returns a Multipart using the provided fields.
+func NewMultipart(fields []Field) *Multipart {
+	if len(fields) == 0 {
 		return nil
 	}
 
 	mpw := multipart.NewWriter(io.Discard)
-	fields := append([]core.KeyVal[string](nil), kvs...)
+	fields = slices.Clone(fields)
 	boundary := mpw.Boundary()
 	files := make([]fileSnapshot, len(fields))
 	var initErr error
 	for i, field := range fields {
-		if !strings.HasPrefix(field.Val, "@") {
+		if !field.File {
 			continue
 		}
-		path := field.Val[1:]
+		path := field.Value
 		info, err := os.Stat(path)
 		if err != nil {
 			initErr = err
@@ -91,16 +113,13 @@ func (m *Multipart) Open() (io.ReadCloser, error) {
 			_ = writer.Close()
 		}()
 
-		for i, kv := range m.fields {
-			if !strings.HasPrefix(kv.Val, "@") {
-				if err = mpw.WriteField(sanitizeHeaderParameter(kv.Key), kv.Val); err != nil {
-					return
-				}
-				continue
+		for i, field := range m.fields {
+			if field.File {
+				err = writeFilePart(mpw, field, m.files[i])
+			} else {
+				err = writePart(mpw, field, strings.NewReader(field.Value), strings.NewReader(field.Value))
 			}
-
-			// Form part is a file.
-			if err = writeFilePart(mpw, kv.Key, m.files[i]); err != nil {
+			if err != nil {
 				return
 			}
 		}
@@ -115,7 +134,7 @@ func (m *Multipart) ContentType() string {
 }
 
 // writes the multipart file part and returns any error encountered.
-func writeFilePart(mpw *multipart.Writer, key string, snapshot fileSnapshot) error {
+func writeFilePart(mpw *multipart.Writer, field Field, snapshot fileSnapshot) error {
 	filename := snapshot.path
 	current, err := os.Stat(filename)
 	if err != nil {
@@ -137,31 +156,45 @@ func writeFilePart(mpw *multipart.Writer, key string, snapshot fileSnapshot) err
 		return fmt.Errorf("multipart file changed: %s", filename)
 	}
 
-	_, ct, err := core.DetectContentType(f, filename)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-
-	headers := textproto.MIMEHeader{}
-	headers.Set("Content-Disposition", multipart.FileContentDisposition(
-		sanitizeHeaderParameter(key), sanitizeHeaderParameter(filepath.Base(filename))))
-	headers.Set("Content-Type", ct)
-
-	w, err := mpw.CreatePart(headers)
-	if err != nil {
-		return err
-	}
-
-	_, err = io.Copy(w, &exactFileReader{
+	return writePart(mpw, field, f, &exactFileReader{
 		file:      f,
 		remaining: snapshot.info.Size(),
 		expected:  snapshot.info.Size(),
 		path:      filename,
 		identity:  snapshot.info,
 	})
+}
+
+// writePart writes the headers of field and then content. It uses sniff, a
+// second view of the same data, to detect a missing content type, and then
+// moves sniff back to its start.
+func writePart(mpw *multipart.Writer, field Field, sniff io.ReadSeeker, content io.Reader) error {
+	name := sanitizeHeaderParameter(field.Name)
+	disposition := fmt.Sprintf(`form-data; name="%s"`, name)
+	contentType := field.ContentType
+	if field.Filename != "" {
+		disposition = multipart.FileContentDisposition(name, sanitizeHeaderParameter(field.Filename))
+		if contentType == "" {
+			var err error
+			if _, contentType, err = core.DetectContentType(sniff, field.Filename); err != nil {
+				return err
+			}
+			if _, err := sniff.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
+		}
+	}
+
+	headers := textproto.MIMEHeader{}
+	headers.Set("Content-Disposition", disposition)
+	if contentType != "" {
+		headers.Set("Content-Type", contentType)
+	}
+	w, err := mpw.CreatePart(headers)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(w, content)
 	return err
 }
 

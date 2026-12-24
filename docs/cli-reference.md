@@ -915,7 +915,10 @@ fetch --from-curl 'https://example.com'
 - As in curl, `-T FILE` with a URL whose path is empty or ends with `/`, and that has no query, adds the percent-encoded base name of `FILE` to the URL. The base name is the text after the last `/` or `\`.
 - `-b`/`--cookie` only supports inline cookie strings (e.g., `-b 'name=value'`). Cookie jar files are not supported and will return an error.
 - Repeated `-b`/`--cookie` options are joined with `; `, as curl does, so every cookie is sent.
-- As in curl, a `-H` header named `User-Agent`, `Referer` or `Cookie` replaces the value of `-A`, `-e` or `-b`.
+- As in curl, a `-H` header named `User-Agent`, `Referer` or `Cookie` replaces the value of `-A`, `-e` or `-b`, and a `-H` header named `Authorization` replaces the credentials of `-u` and `--oauth2-bearer`.
+- As in curl, `-H 'Name:'` removes a generated header, and `-H 'Name;'` sends a header with an empty value. The removal also applies to a header from the configuration file. The `Host` header cannot be removed.
+- `-F` supports `NAME=CONTENT`, `NAME=@FILE` and `NAME=<FILE`, with the `;type=TYPE` and `;filename=NAME` parameters. As in curl, `<FILE` sends the file content without a file name, and content in double quotes can contain `;`. Standard input, several files in one field, nested parts, and the `headers=` and `encoder=` parameters return an error.
+- As in curl, `-G` with `-I` sends a `HEAD` request.
 - `-d`/`--data` and `--data-ascii` strip CR, LF, and NUL from `@filename` or `@-` input; inline data is unchanged. `--data-binary` and `--json` preserve file/stdin bytes, while `--data-raw` treats `@` literally.
 - Body options are combined in order. A `--json` fragment is appended directly; other data fragments add `&` when the preceding body is nonempty. Repeated JSON fragments can therefore form one JSON document.
 - A single file/stdin data body streams through fetch's native request-body path. Transformed regular-file bodies remain replayable; stdin remains one-shot. Composite data bodies and `--data-urlencode @filename` are materialized for curl compatibility and capped at 16 MiB.

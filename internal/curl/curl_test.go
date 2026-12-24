@@ -212,7 +212,8 @@ func TestParseSimple(t *testing.T) {
 				assertEqual(t, "FormFields[0].Name", r.FormFields[0].Name, "name")
 				assertEqual(t, "FormFields[0].Value", r.FormFields[0].Value, "value")
 				assertEqual(t, "FormFields[1].Name", r.FormFields[1].Name, "file")
-				assertEqual(t, "FormFields[1].Value", r.FormFields[1].Value, "@path.txt")
+				assertEqual(t, "FormFields[1].Value", r.FormFields[1].Value, "path.txt")
+				assertTrue(t, "FormFields[1].Kind", r.FormFields[1].Kind == FormFile)
 			},
 		},
 		{

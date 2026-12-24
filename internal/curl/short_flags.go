@@ -57,7 +57,11 @@ func parseShortFlags(r *Result, flags string, rest []string) (int, error) {
 			if err != nil {
 				return 0, fmt.Errorf("-F requires an argument")
 			}
-			r.FormFields = append(r.FormFields, parseFormField(v))
+			field, err := parseFormField(v)
+			if err != nil {
+				return 0, err
+			}
+			r.FormFields = append(r.FormFields, field)
 			total += n
 		case 'T':
 			v, n, err := consumeArg()
