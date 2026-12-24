@@ -319,6 +319,111 @@ func TestPowerShellComplete(t *testing.T) {
 	}
 }
 
+func TestCompletePathKeepsTypedDirectory(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.Mkdir("sub", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"file.txt", "sub/file.txt"} {
+		if err := os.WriteFile(name, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for value, want := range map[string]string{
+		"fi":            "file.txt",
+		"./fi":          "./file.txt",
+		"sub/fi":        "sub/file.txt",
+		"./sub/../fi":   "./sub/../file.txt",
+		"sub//":         "sub//file.txt",
+		"@./fi":         "",
+		"./does-not-ex": "",
+	} {
+		want += "\n"
+		if want == "\n" {
+			want = ""
+		}
+		got := Fish{}.Complete(completePath("", value))
+		if got = strings.ReplaceAll(got, "\tFile", ""); got != want {
+			t.Errorf("completions of %q = %q, want %q", value, got, want)
+		}
+	}
+}
+
+func TestTypedBase(t *testing.T) {
+	tests := map[string]string{"": "", "fi": "fi", "a/fi": "fi", "a/": ""}
+	if runtime.GOOS == "windows" {
+		tests[`C:fi`] = "fi"
+		tests[`C:\a\fi`] = "fi"
+	}
+	for path, want := range tests {
+		if got := typedBase(path); got != want {
+			t.Errorf("typedBase(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestBashScriptRegistersWithoutNosort(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is not installed")
+	}
+	script := `complete() { [[ "$*" != *nosort* ]] && printf '%s' "$*"; }` + "\n" + Bash{}.Register()
+	out, err := exec.CommandContext(t.Context(), bash, "--norc", "--noprofile", "-c", script).CombinedOutput()
+	if want := "-o nospace -F _fetch_complete fetch"; err != nil || string(out) != want {
+		t.Errorf("output = %q, %v; want %q", out, err, want)
+	}
+}
+
+// TestBashScriptJoinsWords runs the registered function with the words that
+// bash gives it, and with a fetch function that prints its arguments and then
+// one candidate.
+func TestBashScriptJoinsWords(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is not installed")
+	}
+	tests := []struct {
+		name, line, words, candidate, want string
+		breaks                             string
+	}{
+		{"one word", "fetch --form", "fetch --form", "--format", "[fetch][--form] --format", "=:@"},
+		{"value", "fetch --format=o", "fetch --format = o", "--format=on", "[fetch][--format=o] on", "=:@"},
+		{"empty value", "fetch --format=", "fetch --format =", "--format=on", "[fetch][--format=] on", "=:@"},
+		{"file", "fetch -d @fi", "fetch -d @ fi", "@file", "[fetch][-d][@fi] @file", "=:@"},
+		{"all files", "fetch -d @", "fetch -d @", "@file", "[fetch][-d][@] @file", "=:@"},
+		{"file without a break at @", "fetch -d @fi", "fetch -d @fi", "@file", "[fetch][-d][@fi] @file", "=:"},
+		{"multipart file", "fetch --multipart=a=@fi", "fetch --multipart = a =@ fi", "--multipart=a=@file", "[fetch][--multipart=a=@fi] @file", "=:@"},
+		{"new word after a separator", "fetch -q a= --form", "fetch -q a = --form", "--format", "[fetch][-q][a=][--form] --format", "=:@"},
+		{"empty new word", "fetch -q a:b ", "fetch -q a : b ''", "x", "[fetch][-q][a:b][] x", "=:@"},
+		{"path with a colon", "fetch -o a:b", "fetch -o a : b", "a:bc", "[fetch][-o][a:b] bc", "=:@"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			script := Bash{}.Register() + `
+fetch() { shift 2; printf '[%s]' "$@" >&2; printf ' ' >&2; printf '%s\n' "$CANDIDATE"; }
+COMP_WORDS=(` + tt.words + `)
+COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
+COMP_POINT=${#COMP_LINE}
+_fetch_complete
+printf '%s' "${COMPREPLY[@]}" >&2`
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, bash, "--norc", "--noprofile", "-c", script)
+			cmd.Env = []string{"COMP_LINE=" + tt.line, "CANDIDATE=" + tt.candidate, "PATH=" + os.Getenv("PATH")}
+			cmd.Env = append(cmd.Env, "BREAKS="+tt.breaks)
+			cmd.Args[len(cmd.Args)-1] = "COMP_WORDBREAKS=$BREAKS\n" + script
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("bash: %v: %s", err, out)
+			}
+			if got := string(out); got != tt.want {
+				t.Errorf("output = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestBashRegisterDoesNotExpandCandidates(t *testing.T) {
 	script := Bash{}.Register()
 	if strings.Contains(script, "COMPREPLY=($(") {
