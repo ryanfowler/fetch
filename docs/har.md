@@ -11,7 +11,9 @@ fetch --har request.har -o response.bin https://example.com/download
 The file records the final effective exchange after redirects, retries, and
 Digest authentication. Request and response headers retain duplicate values.
 The `blocked`, `dns`, `connect`, and `ssl` timing fields are `-1` when they are
-not available. HAR 1.2 does not permit `-1` for `send`, `wait`, and `receive`.
+not available. `connect` includes the TLS time, which `ssl` also gives. The
+`time` of the entry is the sum of the timings, with the TLS time counted one
+time. HAR 1.2 does not permit `-1` for `send`, `wait`, and `receive`.
 `wait` starts when the connection is ready, so it includes the time to send the
 request. `send` is always `0`, because `fetch` does not measure it separately.
 The `comment` field of the timings says this, and also says when `wait` is `0`

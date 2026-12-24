@@ -35,7 +35,8 @@ const (
 // Timings contains the measurements available from the request transport.
 // Values are converted to HAR milliseconds when the entry is written.
 type Timings struct {
-	DNS           time.Duration
+	DNS time.Duration
+	// Connect includes TLS, as in HAR 1.2.
 	Connect       time.Duration
 	TLS           time.Duration
 	Wait          time.Duration
@@ -48,7 +49,6 @@ type Timings struct {
 	TLSKnown      bool
 	WaitKnown     bool
 	ReceiveKnown  bool
-	CompletedAt   time.Time
 }
 
 // Recorder reserves a HAR destination and records one final exchange.
@@ -328,14 +328,6 @@ func buildEntry(resp *http.Response, response *ResponseCapture, timings Timings)
 	if started.IsZero() {
 		started = time.Now()
 	}
-	end := time.Now()
-	if !timings.CompletedAt.IsZero() {
-		end = timings.CompletedAt
-	}
-	elapsed := end.Sub(started)
-	if elapsed < 0 {
-		elapsed = 0
-	}
 	// Only the response has the negotiated version. The transport ignores
 	// Request.Proto and always leaves it at HTTP/1.1.
 	httpVersion := resp.Proto
@@ -406,7 +398,7 @@ func buildEntry(resp *http.Response, response *ResponseCapture, timings Timings)
 	}
 	return Entry{
 		StartedDateTime: started.UTC().Format(time.RFC3339Nano),
-		Time:            float64(elapsed) / float64(time.Millisecond),
+		Time:            timing.total(),
 		Request:         requestObject, Response: responseObject,
 		Cache: map[string]any{}, Timings: timing,
 		ServerIPAddress: timings.RemoteIP,
@@ -430,6 +422,16 @@ func statusText(resp *http.Response) string {
 		status = http.StatusText(resp.StatusCode)
 	}
 	return headerText(status)
+}
+
+// total returns the sum of the timings that are available, which HAR 1.2
+// requires for the time of an entry. SSL is a part of Connect.
+func (t TimingsHAR) total() float64 {
+	var sum float64
+	for _, ms := range []float64{t.Blocked, t.DNS, t.Connect, t.Send, t.Wait, t.Receive} {
+		sum += max(ms, 0)
+	}
+	return sum
 }
 
 func durationMS(d time.Duration, known bool) float64 {

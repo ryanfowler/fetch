@@ -567,7 +567,6 @@ func processResponse(ctx context.Context, r *Request, c *client.Client, resp *ht
 	// Every consumer below can block on a body read. Tie the original response
 	// stream to the request context so cancellation closes it promptly, even
 	// when a formatter, file writer, or discard path owns the read loop.
-	var exchangeCompleted time.Time
 	responseContext := ctx
 	if resp.Request != nil {
 		responseContext = resp.Request.Context()
@@ -580,12 +579,12 @@ func processResponse(ctx context.Context, r *Request, c *client.Client, resp *ht
 			if metrics != nil {
 				t := metrics.snapshot()
 				timings.DNS = t.dnsDur
-				timings.Connect = t.tcpDur
+				timings.Connect = t.connectDur()
 				timings.TLS = t.tlsDur
 				timings.Wait = t.ttfbDur
 				timings.RemoteIP = t.remoteIP
 				timings.DNSKnown = !t.dnsStart.IsZero()
-				timings.ConnectKnown = !t.tcpStart.IsZero()
+				timings.ConnectKnown = !t.tcpStart.IsZero() || !t.tlsStart.IsZero()
 				timings.TLSKnown = !t.tlsStart.IsZero()
 				timings.WaitKnown = !t.ttfbStart.IsZero()
 			}
@@ -608,11 +607,6 @@ func processResponse(ctx context.Context, r *Request, c *client.Client, resp *ht
 			}
 			if retErr != nil {
 				return
-			}
-			if bodyTimer != nil && !bodyTimer.lastRead.IsZero() {
-				timings.CompletedAt = bodyTimer.lastRead
-			} else if !exchangeCompleted.IsZero() {
-				timings.CompletedAt = exchangeCompleted
 			}
 			if harErr := r.harRecorder.Finalize(resp, harResponse, timings); harErr != nil && retErr == nil {
 				exitCode = 0
@@ -638,7 +632,6 @@ func processResponse(ctx context.Context, r *Request, c *client.Client, resp *ht
 		if r.GRPC {
 			exitCode = checkGRPCStatus(r, resp, exitCode)
 		}
-		exchangeCompleted = time.Now()
 		return exitCode, nil
 	}
 
@@ -650,12 +643,6 @@ func processResponse(ctx context.Context, r *Request, c *client.Client, resp *ht
 		return 0, contextCauseOr(err, ctx)
 	}
 
-	if body == nil {
-		// HEAD, discard-to-file, and formatters that consume the body have
-		// completed the response by this point. Body reads take precedence
-		// below when a timed source recorded a more precise completion time.
-		exchangeCompleted = time.Now()
-	}
 	if body != nil {
 		p := r.PrinterHandle.Stderr()
 		// Explicit raw formatting is an opt-in terminal bypass, just like
@@ -666,10 +653,6 @@ func processResponse(ctx context.Context, r *Request, c *client.Client, resp *ht
 		if err != nil {
 			return 0, contextCauseOr(err, ctx)
 		}
-	}
-
-	if bodyTimer == nil || bodyTimer.lastRead.IsZero() {
-		exchangeCompleted = time.Now()
 	}
 
 	// Copy captured bytes to clipboard.
