@@ -165,7 +165,7 @@ func TestAutomaticH3EvictionDefersCloseForActiveTransport(t *testing.T) {
 		h3Transports:          make(map[string]automaticH3RoundTripper),
 		h3TransportCandidates: make(map[string]automaticH3Candidate),
 		h3Packets:             make(map[string]net.PacketConn),
-		tcpECHCandidates:      make(map[string][]resolver.ServiceCandidate),
+		tcpOriginAddrs:        make(map[string][]net.IPAddr),
 		h3TransportStates:     make(map[automaticH3RoundTripper]*automaticH3TransportState),
 		transportLastUsed:     make(map[string]time.Time),
 	}
