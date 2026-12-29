@@ -1012,6 +1012,10 @@ func (f *cssFormatter) formatValue(custom bool) {
 			}
 			if f.current.value == "(" {
 				parenDepth++
+				if needSpace {
+					// The space can be significant, as in "calc(1px + (2px))".
+					f.printer.WriteString(" ")
+				}
 				f.printer.WriteString("(")
 				f.advance()
 				needSpace = false
@@ -1021,7 +1025,8 @@ func (f *cssFormatter) formatValue(custom bool) {
 				parenDepth--
 				f.printer.WriteString(")")
 				f.advance()
-				needSpace = true
+				// "(a)(b)" stays as written. A space goes before other tokens.
+				needSpace = f.current.typ != cssTokenDelim || f.current.value != "("
 				continue
 			}
 			if f.current.value == "," {
@@ -1152,6 +1157,9 @@ func (f *cssFormatter) formatFunctionArgsValue(functionDepth int) {
 	for f.current.typ != cssTokenEOF && parenDepth > 0 && f.err == nil {
 		if f.current.typ == cssTokenDelim && f.current.value == "(" {
 			parenDepth++
+			if needSpace {
+				f.printer.WriteString(" ")
+			}
 			f.printer.WriteString("(")
 			f.advance()
 			needSpace = false
@@ -1161,7 +1169,7 @@ func (f *cssFormatter) formatFunctionArgsValue(functionDepth int) {
 			parenDepth--
 			f.printer.WriteString(")")
 			f.advance()
-			needSpace = true
+			needSpace = f.current.typ != cssTokenDelim || f.current.value != "("
 			continue
 		}
 		if f.current.typ == cssTokenDelim && f.current.value == "," {
