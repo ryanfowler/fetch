@@ -97,8 +97,8 @@ func (r *terminalSafeReader) Read(p []byte) (int, error) {
 
 	for {
 		if r.carryLen > 0 && r.sourceErr != nil {
-			// The source ended with an incomplete UTF-8 sequence. It is
-			// invalid text, so let TerminalSafeText escape its bytes.
+			// The source ended with an incomplete UTF-8 sequence or a lone
+			// CR. Let AppendTerminalSafeBytes escape its bytes.
 			complete := r.carry[:r.carryLen]
 			r.carryLen = 0
 			r.done = true
@@ -136,6 +136,10 @@ func (r *terminalSafeReader) Read(p []byte) (int, error) {
 		}
 
 		completeLen, tailLen := splitIncompleteTrailingUTF8Len(combined)
+		if tailLen == 0 && combined[completeLen-1] == '\r' {
+			// The next byte decides whether this is a CRLF line ending.
+			completeLen, tailLen = completeLen-1, 1
+		}
 		copy(r.carry[:tailLen], combined[completeLen:])
 		r.carryLen = tailLen
 		if completeLen == 0 {
@@ -360,5 +364,5 @@ func printableBytes(data []byte) bool {
 }
 
 func runeIsUnsafe(r rune) bool {
-	return r < 0x20 && r != '\n' && r != '\t' || (r >= 0x7f && r <= 0x9f) || r == utf8.RuneError
+	return r < 0x20 && r != '\n' && r != '\r' && r != '\t' || (r >= 0x7f && r <= 0x9f) || r == utf8.RuneError
 }

@@ -422,7 +422,7 @@ func closeInput(r io.Reader) {
 	}
 }
 
-// terminalWriter holds incomplete UTF-8 until the next read. All controls are
+// terminalWriter holds incomplete UTF-8 and a final CR until the next read. All controls are
 // escaped, so an attacker cannot create a terminal control sequence.
 type terminalWriter struct {
 	dst     io.Writer
@@ -434,6 +434,10 @@ func (w *terminalWriter) Write(p []byte) (int, error) {
 	cut := incompleteUTF8Start(w.pending)
 	if cut < 0 {
 		cut = len(w.pending)
+		if cut > 0 && w.pending[cut-1] == '\r' {
+			// The next byte decides whether this is a CRLF line ending.
+			cut--
+		}
 	}
 	if cut == 0 {
 		return len(p), nil
