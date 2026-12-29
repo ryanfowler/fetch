@@ -14,7 +14,8 @@ import (
 
 // TerminalSafeText converts untrusted text into a representation that cannot
 // inject terminal control sequences. Newlines and tabs are retained because
-// they are useful diagnostic layout characters; all other C0/C1 controls and
+// they are useful diagnostic layout characters. A CRLF line ending becomes a
+// newline. All other C0/C1 controls and
 // invalid UTF-8 are escaped.
 func TerminalSafeText(s string) string {
 	unsafe := firstUnsafeTerminalByte(s)
@@ -34,7 +35,9 @@ func TerminalSafeBytes(src []byte) []byte {
 }
 
 // AppendTerminalSafeBytes appends src after escaping terminal control
-// characters and invalid UTF-8. Newlines and tabs are retained. The
+// characters and invalid UTF-8. Newlines and tabs are retained, and a CRLF line
+// ending becomes a newline. A caller that sanitizes a stream must keep a final
+// CR until it has the next byte. The
 // destination can be reused by callers that sanitize a stream repeatedly.
 func AppendTerminalSafeBytes(dst, src []byte) []byte {
 	unsafe := firstUnsafeTerminalByteBytes(src)
@@ -51,6 +54,8 @@ func AppendTerminalSafeBytes(dst, src []byte) []byte {
 			switch {
 			case value == '\n' || value == '\t' || value >= 0x20 && value != 0x7f:
 				dst = append(dst, value)
+			case value == '\r' && len(src) > 0 && src[0] == '\n':
+				// The next iteration writes the newline.
 			default:
 				dst = appendEscapedTerminalByte(dst, value)
 			}
@@ -185,6 +190,8 @@ func escapeTerminalText(s string, firstUnsafe int) string {
 		switch {
 		case r == '\n' || r == '\t':
 			b.WriteRune(r)
+		case r == '\r' && strings.HasPrefix(s, "\n"):
+			// The next iteration writes the newline.
 		case r < 0x20 || (r >= 0x7f && r <= 0x9f) || unicode.IsControl(r):
 			writeEscapedRune(&b, r)
 		default:

@@ -3,7 +3,9 @@ package fetch
 import (
 	"bytes"
 	"io"
+	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 type fixedChunkReader struct {
@@ -256,6 +258,26 @@ func consumeBenchmarkReader(b *testing.B, reader io.Reader, buf []byte) {
 		}
 		if n == 0 {
 			b.Fatal("reader returned no data without an error")
+		}
+	}
+}
+
+func TestTerminalReadersAcceptCRLF(t *testing.T) {
+	for input, want := range map[string]string{
+		"OK\r\n":              "OK\n",
+		"a\r\nb\r\nc\r\n":     "a\nb\nc\n",
+		"50%\r100%\r\ndone\r": `50%\x0d100%` + "\n" + `done\x0d`,
+	} {
+		// One-byte reads split each CRLF.
+		for _, source := range []io.Reader{strings.NewReader(input), iotest.OneByteReader(strings.NewReader(input))} {
+			guard := newBinaryGuardReader(source, false, nil)
+			got, err := io.ReadAll(newTerminalSafeReader(guard))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != want || guard.Triggered() {
+				t.Errorf("output of %q = %q, binary %t, want %q", input, got, guard.Triggered(), want)
+			}
 		}
 	}
 }

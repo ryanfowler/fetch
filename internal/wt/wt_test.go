@@ -319,3 +319,19 @@ func TestTerminalWriterEscapesControlsAndKeepsUTF8(t *testing.T) {
 		t.Fatalf("output %q", out.String())
 	}
 }
+
+func TestTerminalWriterNormalizesSplitCRLF(t *testing.T) {
+	var out bytes.Buffer
+	w := &terminalWriter{dst: &out}
+	for _, part := range []string{"a\r", "\nb\r", "c\r"} {
+		if _, err := w.Write([]byte(part)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), "a\n"+`b\x0dc\x0d`; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}
