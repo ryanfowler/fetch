@@ -379,7 +379,15 @@ func NewClient(cfg ClientConfig) *Client {
 	if cfg.Redirects != nil {
 		maxRedirects = *cfg.Redirects
 	}
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) (err error) {
+		// net/http opens the body of the new request before this callback, but
+		// does not close it if the callback returns an error.
+		defer func() {
+			if err != nil {
+				closeRequestBody(req)
+			}
+		}()
+
 		// Do not inspect or replay a body when redirects are disabled or the
 		// redirect limit has already been reached.
 		if maxRedirects == 0 {
@@ -1507,6 +1515,7 @@ func restoreRedirectBody(req, previous, initial *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("cannot replay request body for redirect: %w", err)
 	}
+	closeRequestBody(req)
 	req.Body = replay
 	req.GetBody = previous.GetBody
 	req.ContentLength = previous.ContentLength
@@ -1683,7 +1692,14 @@ func cloneOriginCookieSet(cookies originCookieSet) originCookieSet {
 	return clone
 }
 
+func closeRequestBody(req *http.Request) {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+}
+
 func clearRedirectBody(req *http.Request) {
+	closeRequestBody(req)
 	req.Body = http.NoBody
 	req.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
 	req.ContentLength = 0
