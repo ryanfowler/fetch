@@ -1,7 +1,9 @@
 package format
 
 import (
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -212,3 +214,61 @@ func TestGetContentTypeXMLImage(t *testing.T) {
 		}
 	}
 }
+
+func TestSniffReaderStopsWhenTypeIsClear(t *testing.T) {
+	tests := []struct {
+		name   string
+		chunks []string
+		reads  int
+		want   ContentType
+	}{
+		{"text", []string{"line 1\n", "line 2\n"}, 1, TypeUnknown},
+		{"syslog", []string{"<34>Oct 11 ", "su: failed\n"}, 1, TypeUnknown},
+		{"json", []string{" \n", "{", "}"}, 2, TypeJSON},
+		{"split html", []string{"<!DOC", "TYPE ht", "ml>", "<p>"}, 3, TypeHTML},
+		{"split xml tag", []string{"<", "ro", "ot>", "x"}, 3, TypeXML},
+		{"yaml", []string{"-", "--\n", "a: 1"}, 2, TypeYAML},
+		{"list", []string{"- item\n", "- item\n"}, 1, TypeUnknown},
+		{"split png", []string{"\x89PN", "G\r\n\x1a\n", "\x00\x00\x00\rIHDR", "x"}, 3, TypeImage},
+		{"split webp", []string{"RIFF", "\x00\x00\x00\x00WEBPVP8 ", "x"}, 2, TypeImage},
+		{"text like an image", []string{"G", "ET /\n", "x"}, 2, TypeUnknown},
+		{"split byte order mark", []string{"\xef", "\xbb", "\xbf{", "}"}, 3, TypeJSON},
+		{"split byte order mark before html", []string{"\xef\xbb", "\xbf<html>", "x"}, 2, TypeHTML},
+		{"empty", nil, 1, TypeUnknown},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reads := 0
+			remaining := tt.chunks
+			prefix, got, err := SniffReader(readerFunc(func(p []byte) (int, error) {
+				reads++
+				if len(remaining) == 0 {
+					return 0, io.EOF
+				}
+				n := copy(p, remaining[0])
+				remaining = remaining[1:]
+				return n, nil
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want || reads != tt.reads {
+				t.Errorf("type = %v after %d reads, want %v after %d", got, reads, tt.want, tt.reads)
+			}
+			if want := strings.Join(tt.chunks[:len(tt.chunks)-len(remaining)], ""); string(prefix) != want {
+				t.Errorf("prefix = %q, want %q", prefix, want)
+			}
+		})
+	}
+}
+
+func TestSniffReaderBoundsPrefix(t *testing.T) {
+	prefix, _, err := SniffReader(strings.NewReader(strings.Repeat(" ", 4*maxSniffBytes)))
+	if err != nil || len(prefix) != maxSniffBytes {
+		t.Fatalf("prefix length = %d, %v, want %d", len(prefix), err, maxSniffBytes)
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }

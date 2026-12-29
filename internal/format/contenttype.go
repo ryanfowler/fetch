@@ -2,8 +2,10 @@ package format
 
 import (
 	"bytes"
+	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -153,6 +155,67 @@ func SniffContentType(buf []byte) ContentType {
 	return TypeUnknown
 }
 
+// maxSniffBytes is the largest prefix that SniffReader reads.
+const maxSniffBytes = 1024
+
+// SniffReader detects the type of the content of r. It returns the prefix that
+// it read. It reads only until the type is clear, so it does not delay the
+// start of a slow text stream.
+func SniffReader(r io.Reader) ([]byte, ContentType, error) {
+	buf := make([]byte, 0, maxSniffBytes)
+	for len(buf) < cap(buf) {
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, TypeUnknown, err
+		}
+		if n > 0 && !needsMoreToSniff(buf) {
+			break
+		}
+	}
+	return buf, SniffContentType(buf), nil
+}
+
+// imageSignatures are the starts of the image types that SniffContentType
+// detects.
+var imageSignatures = []string{
+	"\x00\x00\x01\x00", "\x00\x00\x02\x00", "BM", "GIF87a", "GIF89a",
+	"RIFF", "\x89PNG\r\n\x1a\n", "\xff\xd8\xff",
+}
+
+// maxImageSignature is the number of bytes that identifies every image type
+// that SniffContentType detects.
+const maxImageSignature = 16
+
+// needsMoreToSniff reports whether more bytes can change the result of
+// SniffContentType.
+func needsMoreToSniff(buf []byte) bool {
+	if bytes.HasPrefix(utf8BOM, buf) {
+		return true
+	}
+	b := trimBOMAndSpace(buf)
+	if len(b) == 0 {
+		return true
+	}
+	switch b[0] {
+	case '<':
+		// A tag, a declaration, or a comment identifies markup at its end.
+		if len(b) > 1 && b[1] != '!' && b[1] != '?' && !isLetter(b[1]) {
+			return false
+		}
+		return !bytes.ContainsRune(b, '>')
+	case '-':
+		return len(b) < 3 && strings.HasPrefix("---", string(b))
+	}
+	return len(buf) < maxImageSignature && slices.ContainsFunc(imageSignatures, func(signature string) bool {
+		n := min(len(signature), len(buf))
+		return signature[:n] == string(buf[:n])
+	})
+}
+
 // sniffMarkup determines whether markup bytes starting with '<' are HTML or XML.
 func sniffMarkup(b []byte) ContentType {
 	// Skip the leading '<'.
@@ -224,9 +287,10 @@ func isLetter(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
 // trimBOMAndSpace trims a leading UTF-8 BOM and any whitespace from b.
 func trimBOMAndSpace(b []byte) []byte {
-	// UTF-8 BOM: 0xEF, 0xBB, 0xBF.
-	b = bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
+	b = bytes.TrimPrefix(b, utf8BOM)
 	return bytes.TrimSpace(b)
 }
