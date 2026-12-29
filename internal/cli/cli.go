@@ -1105,27 +1105,24 @@ func appendCurlBodyValue(out *core.BoundedBuffer, value curl.DataValue) error {
 }
 
 func appendCurlURLEncodedValue(out *core.BoundedBuffer, value string) error {
-	if strings.HasPrefix(value, "@") {
-		return appendCurlURLEncodedFile(out, value[1:])
+	// As curl does, use the first "=" as the separator. Only a value without
+	// "=" can name a file with "@".
+	name, content, ok := strings.Cut(value, "=")
+	isFile := false
+	if !ok {
+		if name, content, isFile = strings.Cut(value, "@"); !isFile {
+			name, content = "", value
+		}
 	}
-	eqIdx := strings.IndexByte(value, '=')
-	atIdx := strings.IndexByte(value, '@')
-	if atIdx > 0 && (eqIdx < 0 || atIdx < eqIdx) {
-		name, path := value[:atIdx], value[atIdx+1:]
+	if name != "" {
 		if _, err := out.Write([]byte(name + "=")); err != nil {
 			return err
 		}
-		return appendCurlURLEncodedFile(out, path)
 	}
-	if name, content, ok := strings.Cut(value, "="); ok {
-		if name != "" {
-			if _, err := out.Write([]byte(name + "=")); err != nil {
-				return err
-			}
-		}
-		value = content
+	if isFile {
+		return appendCurlURLEncodedFile(out, content)
 	}
-	_, err := out.Write([]byte(url.QueryEscape(value)))
+	_, err := out.Write([]byte(url.QueryEscape(content)))
 	return err
 }
 
