@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ryanfowler/fetch/internal/fileutil"
 	"golang.org/x/net/idna"
@@ -664,6 +665,15 @@ func (j *sessionJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 
 		if remove {
 			j.session.removeCookie(sc.Name, sc.Domain, sc.Path)
+			accepted = append(accepted, c)
+			continue
+		}
+		if !utf8.ValidString(sc.Path) {
+			// The default path comes from the decoded request path, which can
+			// hold any bytes. JSON cannot represent them, and one such cookie
+			// would prevent the save of all the others. Use the cookie only
+			// for this invocation.
+			j.session.addDiagnosticLocked(fmt.Sprintf("session cookie %q not saved: the cookie path is not valid UTF-8", sc.Name))
 			accepted = append(accepted, c)
 			continue
 		}
