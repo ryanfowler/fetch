@@ -440,7 +440,7 @@ func (r *renderer) listItemParts(node *html.Node) ([]listPart, error) {
 			if err := flush(); err != nil {
 				return nil, err
 			}
-			value, err := r.list(child)
+			value, err := r.block(child)
 			if err != nil {
 				return nil, err
 			}
@@ -479,6 +479,77 @@ func (r *renderer) listItemParts(node *html.Node) ([]listPart, error) {
 // maxListNumber is the largest number that CommonMark permits in a list marker.
 const maxListNumber = 999_999_999
 
+// listItems appends the items of the list node to items. HTML permits only li
+// children, but other content is common, and browsers show it. A list that is a
+// direct child continues the item before it. A wrapper around li elements is
+// transparent. Any other content is an item.
+func (r *renderer) listItems(node *html.Node, items [][]listPart) ([][]listPart, error) {
+	seenChildren := make(map[*html.Node]bool)
+	for child := node.FirstChild; child != nil && !seenChildren[child]; child = child.NextSibling {
+		seenChildren[child] = true
+		if isOmitted(child) {
+			continue
+		}
+		var parts []listPart
+		var err error
+		tag := ""
+		if child.Type == html.ElementNode {
+			tag = nodeTag(child)
+		}
+		switch {
+		case tag == "li":
+			parts, err = r.listItemParts(child)
+		case tag == "ul" || tag == "ol":
+			var value string
+			value, err = r.block(child)
+			if err == nil && value != "" {
+				part := listPart{value: value, compact: true}
+				if len(items) > 0 {
+					items[len(items)-1] = append(items[len(items)-1], part)
+				} else {
+					parts = []listPart{part}
+				}
+			}
+		case containsListItem(child):
+			if r.enter(child) {
+				items, err = r.listItems(child, items)
+				r.leave(child)
+			}
+		case isBlockNode(child) || isBlockContainer(child):
+			var value string
+			value, err = r.block(child)
+			if strings.TrimSpace(value) != "" {
+				parts = []listPart{{value: value}}
+			}
+		default:
+			var value string
+			value, err = r.inline(child)
+			if value = strings.TrimSpace(value); value != "" {
+				parts = []listPart{{value: value}}
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(parts) > 0 {
+			items = append(items, parts)
+		}
+	}
+	return items, nil
+}
+
+// containsListItem reports whether an li element is a direct child of node.
+func containsListItem(node *html.Node) bool {
+	seenChildren := make(map[*html.Node]bool)
+	for child := node.FirstChild; child != nil && !seenChildren[child]; child = child.NextSibling {
+		seenChildren[child] = true
+		if child.Type == html.ElementNode && nodeTag(child) == "li" {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *renderer) list(node *html.Node) (string, error) {
 	ordered := nodeTag(node) == "ol"
 	start := 1
@@ -487,21 +558,13 @@ func (r *renderer) list(node *html.Node) (string, error) {
 			start = value
 		}
 	}
+	items, err := r.listItems(node, nil)
+	if err != nil {
+		return "", err
+	}
 	var out strings.Builder
 	itemNumber := start
-	seenChildren := make(map[*html.Node]bool)
-	for child := node.FirstChild; child != nil && !seenChildren[child]; child = child.NextSibling {
-		seenChildren[child] = true
-		if child.Type != html.ElementNode || nodeTag(child) != "li" || isOmitted(child) {
-			continue
-		}
-		parts, err := r.listItemParts(child)
-		if err != nil {
-			return "", err
-		}
-		if len(parts) == 0 {
-			continue
-		}
+	for _, parts := range items {
 		marker := "- "
 		if ordered {
 			marker = strconv.Itoa(itemNumber) + ". "
