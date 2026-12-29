@@ -532,6 +532,11 @@ One wall-clock budget starts before request preparation. The timeout covers:
 - Request/response transfer
 - Redirects, retries, bounded response drains, and retry delays
 
+The timeout does not limit the time that you read a complete response in a
+pager. A pager can delay the transfer of a large text response, because `fetch`
+receives more data only when the pager accepts it. The timeout still applies to
+that transfer.
+
 Cancellation closes active input streams to interrupt blocked preparation
 reads. Retries use the remaining budget. Use `--timeout 0` to disable the
 request deadline.
