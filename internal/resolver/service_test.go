@@ -287,13 +287,19 @@ func TestResolveHTTPSSkipsServicesWithoutAddresses(t *testing.T) {
 		{name: "last, unverified server failure", failures: map[string]error{"b.example.": serverFailure}, want: []string{"a.example."}},
 		{name: "last, verified not found", failures: map[string]error{"b.example.": notFound}, authenticated: true, want: []string{"a.example."}},
 		{name: "last, verified server failure", failures: map[string]error{"b.example.": serverFailure}, authenticated: true, want: []string{"a.example."}, wantErr: serverFailure},
+		{name: "last, canceled", failures: map[string]error{"b.example.": context.Canceled}, want: []string{"a.example."}, wantErr: context.Canceled},
 		{name: "all", failures: map[string]error{"a.example.": notFound, "b.example.": serverFailure}, wantErr: notFound},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			result, err := ResolveHTTPS(t.Context(), "origin.example", func(context.Context, string) ([]Record, error) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			result, err := ResolveHTTPS(ctx, "origin.example", func(context.Context, string) ([]Record, error) {
 				return []Record{record(1, "a"), record(2, "b")}, nil
 			}, func(_ context.Context, name string) ([]net.IPAddr, error) {
 				if err := test.failures[name]; err != nil {
+					if err == context.Canceled {
+						cancel()
+					}
 					return nil, err
 				}
 				return []net.IPAddr{{IP: net.ParseIP("203.0.113.4")}}, nil

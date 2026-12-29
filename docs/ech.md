@@ -33,8 +33,9 @@ on the socket, and `on` fails for HTTPS requests.
 HTTPS/SVCB discovery is scoped to the effective origin and configured resolver.
 For port 443, `fetch` queries the HTTPS records of the host. For any other port,
 it queries `_PORT._https.HOST`, for example `_8443._https.example.com`.
-Validated ECH configurations keep DNS priority order. `fetch` ignores a record
-whose target has no address and uses the other records. Authenticated resolver
+Validated ECH configurations keep DNS priority order. If the
+address lookup of a record fails and the record has no address hints, `fetch`
+ignores that record and uses the others. Authenticated resolver
 transport, parsing, and malformed-RRset failures are not silently downgraded.
 Authenticated no-data results may continue according to the selected mode.
 Unverified resolver failures may fall back with a verbose warning.
