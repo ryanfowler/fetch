@@ -582,7 +582,7 @@ func (c *connectDeadlineConn) Write(p []byte) (int, error) {
 		switch {
 		case !c.proxyConnect && bytes.HasPrefix(p, []byte("CONNECT ")):
 			c.proxyConnect = true
-		case isTLSHandshakeRecord(p):
+		case isTLSHandshakeRecord(p) || isTLSChangeCipherSpecRecord(p):
 			// Keep the connection deadline through proxy and origin TLS
 			// handshakes. The first application record clears it.
 		case isTLSApplicationRecord(p):
@@ -597,6 +597,13 @@ func (c *connectDeadlineConn) Write(p []byte) (int, error) {
 
 func isTLSHandshakeRecord(p []byte) bool {
 	return len(p) >= 3 && p[0] == 0x16 && p[1] == 0x03
+}
+
+// isTLSChangeCipherSpecRecord reports whether p starts with a change cipher
+// spec record. A TLS 1.3 client writes one alone, before its second
+// ClientHello, when the server sends a HelloRetryRequest.
+func isTLSChangeCipherSpecRecord(p []byte) bool {
+	return len(p) >= 3 && p[0] == 0x14 && p[1] == 0x03
 }
 
 func isTLSApplicationRecord(p []byte) bool {
