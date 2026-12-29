@@ -601,15 +601,16 @@ type preparedAutomaticConnection struct {
 }
 
 type automaticPrepareResult struct {
-	id            int64
-	kind          string
-	tcp           net.Conn
-	h3            *quic.Conn
-	packet        net.PacketConn
-	candidate     automaticH3Candidate
-	candidates    []automaticH3Candidate
-	tcpAddrs      []net.IPAddr
-	tcpPort       string
+	id         int64
+	kind       string
+	tcp        net.Conn
+	h3         *quic.Conn
+	packet     net.PacketConn
+	candidate  automaticH3Candidate
+	candidates []automaticH3Candidate
+	tcpAddrs   []net.IPAddr
+	// echCandidates holds the services with an ECH configuration for TCP. In
+	// a TCP result, it is empty if the connection does not use ECH.
 	echCandidates []resolver.ServiceCandidate
 	// echAdvertised reports whether discovery found an ECH configuration
 	// for any service of the origin, for TCP or HTTP/3.
@@ -722,27 +723,54 @@ func (t *automaticHTTP3Transport) prepare(ctx context.Context, origin *url.URL, 
 		}
 	}
 
+	echEnabled := t.ech != core.ECHUnknown && t.ech != core.ECHOff
+	// discovered carries the services with an ECH configuration for TCP after
+	// discovery finishes. It gets no value if discovery fails in a way that
+	// does not permit ordinary TLS.
+	discovered := make(chan []resolver.ServiceCandidate, 1)
+	if hasResolve {
+		discovered <- nil // A static mapping replaces discovery.
+	}
+
 	go func() {
 		result := race.result("tcp")
-		endpoint, err := t.resolver.ResolveAddress(raceCtx, "tcp", net.JoinHostPort(origin.Hostname(), originPort(origin)))
+		endpoint, err := t.resolver.ResolveAddress(raceCtx, "tcp", net.JoinHostPort(origin.Hostname(), originPortText))
 		if err != nil {
 			result.err = err
 			race.send(result)
 			return
 		}
-		cfg := t.tlsConfig.Clone()
-		cfg.NextProtos = []string{"h2", "http/1.1"}
-		got, err := t.dialer.Dial(innerCtx, DialRequest{
-			Network:    "tcp",
-			Host:       origin.Hostname(),
-			Port:       originPort(origin),
-			OriginHost: origin.Hostname(),
-			Resolver:   t.resolver,
-			Candidates: endpoint.Addrs,
-			TLSConfig:  cfg,
-			ALPN:       cfg.NextProtos,
-			Timeout:    t.connectLimit,
-		})
+		var services []resolver.ServiceCandidate
+		if echEnabled {
+			// An ordinary ClientHello shows the origin name. Do not send one
+			// before discovery shows whether the connection must use ECH.
+			select {
+			case services = <-discovered:
+			case <-raceCtx.Done():
+				return
+			}
+		}
+		var got DialResult
+		switch {
+		case len(services) > 0:
+			got, err = t.dialAutomaticECHTCP(innerCtx, origin, endpoint.Addrs, originPortText, services)
+		case t.ech == core.ECHOn:
+			err = ErrECHConfigUnavailable
+		default:
+			cfg := t.tlsConfig.Clone()
+			cfg.NextProtos = []string{"h2", "http/1.1"}
+			got, err = t.dialer.Dial(innerCtx, DialRequest{
+				Network:    "tcp",
+				Host:       origin.Hostname(),
+				Port:       originPortText,
+				OriginHost: origin.Hostname(),
+				Resolver:   t.resolver,
+				Candidates: endpoint.Addrs,
+				TLSConfig:  cfg,
+				ALPN:       cfg.NextProtos,
+				Timeout:    t.connectLimit,
+			})
+		}
 		if err != nil {
 			result.err = err
 			race.send(result)
@@ -750,7 +778,7 @@ func (t *automaticHTTP3Transport) prepare(ctx context.Context, origin *url.URL, 
 		}
 		result.tcp = got.Conn
 		result.tcpAddrs = endpoint.Addrs
-		result.tcpPort = originPort(origin)
+		result.echCandidates = services
 		result.timing = got.Timing
 		result.cleanup = &automaticPrepareCleanup{fn: func() { _ = got.Conn.Close() }}
 		race.send(result)
@@ -816,20 +844,7 @@ func (t *automaticHTTP3Transport) prepare(ctx context.Context, origin *url.URL, 
 	}
 	var lastErr error
 	var tcpErr error
-	var tcpPending automaticPrepareResult
-	var haveTCP bool
-	// The race no longer owns a TCP result that this loop has taken from
-	// it and holds while discovery runs. Close it on every return, unless
-	// it is the selected result. Close runs at most once.
-	defer func() {
-		if haveTCP && race.winner.Load() != tcpPending.id {
-			tcpPending.cleanup.close()
-		}
-	}()
-	discoveryDone := hasResolve
-	var discoveredECH []resolver.ServiceCandidate
-	echEnabled := t.ech != core.ECHUnknown && t.ech != core.ECHOff
-	cachedGate := cachedH3Gate{hold: echEnabled && !discoveryDone}
+	cachedGate := cachedH3Gate{hold: echEnabled && !hasResolve}
 	dialCached := func(candidates []automaticH3Candidate) {
 		for _, candidate := range candidates {
 			candidate := candidate
@@ -860,41 +875,10 @@ func (t *automaticHTTP3Transport) prepare(ctx context.Context, origin *url.URL, 
 				}
 				dialCached(cachedGate.offer(got.candidates))
 			case "tcp":
-				if got.err == nil && got.tcp != nil && echEnabled && discoveryDone {
-					if len(discoveredECH) > 0 {
-						got.cleanup.close()
-						conn, dialErr := t.dialAutomaticECHTCP(raceCtx, origin, got.tcpAddrs, got.tcpPort, discoveredECH)
-						if dialErr != nil {
-							return preparedAutomaticConnection{}, dialErr
-						}
-						return preparedAutomaticConnection{tcp: conn, tcpAddrs: got.tcpAddrs, echCandidates: cloneServiceCandidates(discoveredECH)}, nil
-					}
-					if t.ech == core.ECHOn {
-						got.cleanup.close()
-						return preparedAutomaticConnection{}, ErrECHConfigUnavailable
-					}
-					selectTiming(got.timing)
-					race.selectResult(got)
-					return preparedAutomaticConnection{tcp: got.tcp, tcpAddrs: got.tcpAddrs}, nil
-				}
-				if got.err == nil && got.tcp != nil && echEnabled && !discoveryDone {
-					// Keep the speculative connection until HTTPS discovery
-					// completes. If a real config is found, redial with ECH;
-					// otherwise auto mode may use this connection.
-					if haveTCP {
-						// Only one TCP dial runs, so this does not happen.
-						// Do not overwrite, and so leak, the held result.
-						got.cleanup.close()
-						continue
-					}
-					tcpPending = got
-					haveTCP = true
-					continue
-				}
 				if got.err == nil && got.tcp != nil {
 					selectTiming(got.timing)
 					race.selectResult(got)
-					return preparedAutomaticConnection{tcp: got.tcp, tcpAddrs: got.tcpAddrs}, nil
+					return preparedAutomaticConnection{tcp: got.tcp, tcpAddrs: got.tcpAddrs, echCandidates: got.echCandidates}, nil
 				}
 				tcpErr = got.err
 			case "h3":
@@ -912,57 +896,23 @@ func (t *automaticHTTP3Transport) prepare(ctx context.Context, origin *url.URL, 
 					t.cache.remove(got.candidate, key)
 				}
 			case "discovery":
-				discoveryDone = true
-				discoveredECH = append([]resolver.ServiceCandidate(nil), got.echCandidates...)
-				// Release the held cached candidates on the paths below that
-				// keep racing. A path that returns the held TCP connection
-				// drops them: with --ech auto, cached HTTP/3 does not race a
-				// TCP connection that is already established.
-				releaseCached := func() {
-					dialCached(cachedGate.release(got.echAdvertised))
+				if got.err != nil && !resolver.MayDowngrade(got.err) {
+					return preparedAutomaticConnection{}, got.err
 				}
+				discovered <- got.echCandidates
 				if got.err != nil {
-					if !resolver.MayDowngrade(got.err) {
-						if haveTCP {
-							tcpPending.cleanup.close()
-						}
-						return preparedAutomaticConnection{}, got.err
-					}
 					lastErr = got.err
-					if echEnabled && haveTCP {
-						if t.ech == core.ECHOn {
-							tcpPending.cleanup.close()
-							return preparedAutomaticConnection{}, ErrECHConfigUnavailable
-						}
-						selectTiming(tcpPending.timing)
-						race.selectResult(tcpPending)
-						return preparedAutomaticConnection{tcp: tcpPending.tcp, tcpAddrs: tcpPending.tcpAddrs}, nil
-					}
-					releaseCached()
-					continue
-				}
-				if echEnabled && haveTCP {
-					if len(got.echCandidates) > 0 {
-						tcpPending.cleanup.close()
-						conn, dialErr := t.dialAutomaticECHTCP(raceCtx, origin, tcpPending.tcpAddrs, tcpPending.tcpPort, got.echCandidates)
-						if dialErr != nil {
-							return preparedAutomaticConnection{}, dialErr
-						}
-						return preparedAutomaticConnection{tcp: conn, tcpAddrs: tcpPending.tcpAddrs, echCandidates: cloneServiceCandidates(got.echCandidates)}, nil
-					}
-					if t.ech == core.ECHOn {
-						tcpPending.cleanup.close()
-						return preparedAutomaticConnection{}, ErrECHConfigUnavailable
-					}
-					selectTiming(tcpPending.timing)
-					race.selectResult(tcpPending)
-					return preparedAutomaticConnection{tcp: tcpPending.tcp, tcpAddrs: tcpPending.tcpAddrs}, nil
 				}
 				if t.ech == core.ECHOn {
 					continue
 				}
-				releaseCached()
+				dialCached(cachedGate.release(got.echAdvertised))
 				for _, candidate := range got.candidates {
+					if echEnabled && got.echAdvertised && len(candidate.ech) == 0 {
+						// Another service of the origin has an ECH
+						// configuration. Do not show the origin name to this one.
+						continue
+					}
 					candidate := candidate
 					pending++
 					go func() {
@@ -1200,7 +1150,11 @@ func (t *automaticHTTP3Transport) roundTripTCP(req *http.Request, prepared prepa
 				return nil, err
 			}
 			if tcpECH {
-				return t.dialAutomaticECHTCP(ctx, req.URL, nil, port, echCandidates)
+				got, err := t.dialAutomaticECHTCP(ctx, req.URL, nil, port, echCandidates)
+				if err != nil {
+					return nil, err
+				}
+				return got.Conn, nil
 			}
 			cfg := t.tlsConfig.Clone()
 			cfg.NextProtos = []string{"h2", "http/1.1"}
