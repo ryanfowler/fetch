@@ -379,18 +379,12 @@ func NewClient(cfg ClientConfig) *Client {
 	if cfg.Redirects != nil {
 		maxRedirects = *cfg.Redirects
 	}
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) (err error) {
-		// net/http opens the body of the new request before this callback, but
-		// does not close it if the callback returns an error.
-		defer func() {
-			if err != nil {
-				closeRequestBody(req)
-			}
-		}()
-
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		// Do not inspect or replay a body when redirects are disabled or the
 		// redirect limit has already been reached.
 		if maxRedirects == 0 {
+			// net/http does not close the new body for this error only.
+			closeRequestBody(req)
 			return http.ErrUseLastResponse
 		}
 		if maxRedirects > 0 && len(via) > maxRedirects {
