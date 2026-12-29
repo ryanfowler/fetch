@@ -3,6 +3,7 @@ package format
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -14,6 +15,7 @@ import (
 	"github.com/yuin/goldmark/v2/extension"
 	east "github.com/yuin/goldmark/v2/extension/ast"
 	"github.com/yuin/goldmark/v2/parser"
+	"github.com/yuin/goldmark/v2/text"
 	"github.com/yuin/goldmark/v2/util"
 )
 
@@ -35,6 +37,11 @@ const (
 	// memory grow with rows times columns: a 1 MiB body with one wide header
 	// can create tens of millions of cells.
 	maxMarkdownTableCells = 500_000
+	// maxMarkdownDefinitionLines is the most paragraph lines that are
+	// searched for link reference definitions at one time. For each
+	// definition, goldmark moves all remaining lines of the paragraph, so the
+	// work grows with the square of this number.
+	maxMarkdownDefinitionLines = 512
 )
 
 // MarkdownOptions controls terminal-only Markdown presentation.
@@ -89,7 +96,11 @@ func FormatMarkdownWithOptions(buf []byte, p *core.Printer, options MarkdownOpti
 	if markdownTableCells(rest) <= maxMarkdownTableCells {
 		extensions = append(extensions, extension.NewTableParser())
 	}
-	mdParser := parser.New(parser.WithExtensions(extensions...))
+	mdParser := parser.New(
+		parser.WithExtensions(extensions...),
+		// The priority of the transformer of goldmark is 100.
+		parser.WithParagraphTransformers(util.Prioritized[parser.ParagraphTransformer](markdownDefinitionTransformer{}, 99)),
+	)
 	doc := mdParser.Parse(rest)
 
 	width := 0
@@ -106,6 +117,48 @@ func FormatMarkdownWithOptions(buf []byte, p *core.Printer, options MarkdownOpti
 	}
 	r.tty = p.IsTerminal()
 	return ast.Walk(doc, r.walk)
+}
+
+// markdownDefinitionTransformer extracts the link reference definitions at the
+// start of a long paragraph in parts, so the work grows only with the length of
+// the paragraph. It leaves the last part to the transformer of goldmark, which
+// must run after it.
+//
+// In a paragraph with more than maxMarkdownDefinitionLines lines, a title that
+// has a line with a leading "[" can stay in the text. Its definition then has no
+// title, and the definitions after it also stay in the text.
+type markdownDefinitionTransformer struct{}
+
+func (markdownDefinitionTransformer) Transform(node *ast.Paragraph, reader text.Reader, pc parser.Context) {
+	lines := node.Source()
+	parent := node.Parent()
+	for len(lines) > maxMarkdownDefinitionLines {
+		// End the part before a line that can start a definition, because
+		// the title of the last definition can be on the next line.
+		end := maxMarkdownDefinitionLines
+		for end > 0 && !bytes.HasPrefix(bytes.TrimLeft(lines[end].Bytes(reader.Source()), " "), []byte("[")) {
+			end--
+		}
+		if end == 0 {
+			end = maxMarkdownDefinitionLines
+		}
+
+		part := ast.NewParagraph()
+		// goldmark changes the slice in place.
+		part.SetSource(slices.Clone(lines[:end]))
+		parent.InsertBefore(node, part)
+		parser.LinkReferenceParagraphTransformer.Transform(part, reader, pc)
+		rest := 0 // lines of the part that are not in a definition
+		if part.Parent() != nil {
+			rest = len(part.Source())
+			parent.RemoveChild(part)
+		}
+		if rest == end {
+			break
+		}
+		lines = lines[end-rest:]
+	}
+	node.SetSource(lines)
 }
 
 // markdownTableCells estimates the number of cells that the table parser
