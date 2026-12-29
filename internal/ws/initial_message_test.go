@@ -35,17 +35,20 @@ func dialTestServer(t *testing.T, ctx context.Context, handler func(*websocket.C
 	return conn
 }
 
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
 func TestReadsDuringInitialMessage(t *testing.T) {
 	// The server streams the echo, so it stops reading when nobody reads the
 	// echo. The message does not fit in the socket buffers.
 	initial := bytes.Repeat([]byte("a"), int(core.MaxWebSocketMessageBytes))
 	for _, tt := range []struct {
 		name  string
-		stdin io.Reader
-		want  string // the output after the initial message
+		stdin string // also the output after the initial message
 	}{
 		{name: "no stdin"},
-		{name: "stdin", stdin: strings.NewReader("one\ntwo\n"), want: "one\ntwo\n"},
+		{name: "stdin", stdin: "one\ntwo\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -63,7 +66,7 @@ func TestReadsDuringInitialMessage(t *testing.T) {
 					if _, err := io.Copy(writer, reader); err != nil || writer.Close() != nil {
 						return
 					}
-					if tt.stdin == nil {
+					if tt.stdin == "" {
 						_ = conn.Close(websocket.StatusNormalClosure, "")
 						return
 					}
@@ -71,10 +74,28 @@ func TestReadsDuringInitialMessage(t *testing.T) {
 			})
 
 			var stdout bytes.Buffer
+			var output io.Writer = &stdout
+			var stdin io.Reader
+			if tt.stdin != "" {
+				// Run waits only a short time for replies after the end of
+				// stdin. Keep stdin open until all the replies arrive, so the
+				// result does not depend on the speed of the computer.
+				input, inputWriter := io.Pipe()
+				defer inputWriter.Close()
+				go func() { _, _ = io.WriteString(inputWriter, tt.stdin) }()
+				stdin = input
+				output = writerFunc(func(p []byte) (int, error) {
+					n, err := stdout.Write(p)
+					if bytes.HasSuffix(stdout.Bytes(), []byte(tt.stdin)) {
+						_ = inputWriter.Close()
+					}
+					return n, err
+				})
+			}
 			err := Run(ctx, Config{
 				Conn:       conn,
-				Stdin:      tt.stdin,
-				Stdout:     core.TestPrinter(false).NewWriter(&stdout),
+				Stdin:      stdin,
+				Stdout:     core.TestPrinter(false).NewWriter(output),
 				Stderr:     core.TestPrinter(false),
 				Format:     core.FormatOff,
 				InitialMsg: initial,
@@ -86,8 +107,8 @@ func TestReadsDuringInitialMessage(t *testing.T) {
 			if !ok {
 				t.Fatalf("stdout has %d bytes and does not start with the initial message", stdout.Len())
 			}
-			if string(got) != tt.want {
-				t.Fatalf("stdout after the initial message = %q, want %q", got, tt.want)
+			if string(got) != tt.stdin {
+				t.Fatalf("stdout after the initial message = %q, want %q", got, tt.stdin)
 			}
 		})
 	}
