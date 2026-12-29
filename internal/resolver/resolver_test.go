@@ -93,6 +93,29 @@ func TestDOHClientUsesResolveForEndpointBootstrap(t *testing.T) {
 	}
 }
 
+func TestDOHClientBootstrapsInternationalEndpoint(t *testing.T) {
+	var dialed string
+	client, err := NewDOHClient(DOHConfig{
+		ServerURL: mustURL(t, "http://münchen.example/dns-query"),
+		Bootstrap: func(context.Context, string) ([]net.IPAddr, error) {
+			return []net.IPAddr{{IP: net.ParseIP("192.0.2.10")}}, nil
+		},
+		DialContext: func(_ context.Context, _, address string) (net.Conn, error) {
+			dialed = address
+			return nil, errors.New("stop bootstrap")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	_, _ = client.LookupType(t.Context(), "example.com", "A", dnsTypeA)
+	if want := "192.0.2.10:80"; dialed != want {
+		t.Fatalf("DoH endpoint dial address = %q, want %q", dialed, want)
+	}
+}
+
 func TestLookupDOHTypeReturnsTTL(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"Status":0,"Answer":[{"name":"example.com","type":1,"data":"127.0.0.1","TTL":123}]}`)

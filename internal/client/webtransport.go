@@ -52,7 +52,7 @@ func (c *Client) webTransportDial(ctx context.Context, addr string, tlsCfg *tls.
 	defer cancel()
 	// addr is the host part of the session URL, which can omit the port.
 	origin := &url.URL{Scheme: "https", Host: addr}
-	host, port := origin.Hostname(), originPort(origin)
+	host, port := core.ASCIIHost(origin.Hostname()), originPort(origin)
 	trace := httptrace.ContextClientTrace(connectCtx)
 	if trace != nil && trace.DNSStart != nil {
 		trace.DNSStart(httptrace.DNSStartInfo{Host: host})

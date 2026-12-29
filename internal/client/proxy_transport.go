@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ryanfowler/fetch/internal/core"
 	"github.com/ryanfowler/fetch/internal/resolver"
 )
 
@@ -28,7 +29,7 @@ func httpsProxyAsHTTP(proxy *url.URL) *url.URL {
 		// Changing the scheme changes net/http's default port. Preserve the
 		// HTTPS proxy's 443 endpoint when presenting it as an HTTP CONNECT
 		// proxy to the standard transport.
-		copy.Host = net.JoinHostPort(proxy.Hostname(), "443")
+		copy.Host = net.JoinHostPort(core.ASCIIHost(proxy.Hostname()), "443")
 	}
 	return &copy
 }
@@ -60,7 +61,7 @@ func newHTTPSProxyDialer(base func(context.Context, string, string) (net.Conn, e
 func proxyTLSConfig(proxy *url.URL) *tls.Config {
 	cfg := &tls.Config{
 		MinVersion: tls.VersionTLS12,
-		ServerName: proxy.Hostname(),
+		ServerName: core.ASCIIHost(proxy.Hostname()),
 	}
 	// Keep this explicit rather than reusing the origin config. SystemCertPool
 	// is nil-safe on platforms where it is unavailable.
@@ -82,7 +83,7 @@ func canonicalProxyAddress(proxy *url.URL) string {
 			port = "1080"
 		}
 	}
-	return net.JoinHostPort(proxy.Hostname(), port)
+	return net.JoinHostPort(core.ASCIIHost(proxy.Hostname()), port)
 }
 
 // newSOCKS5Dialer implements both SOCKS5 modes behind the same dial function.

@@ -134,7 +134,7 @@ func InspectWithError(ctx context.Context, output, errorOutput *core.Printer, cf
 	defer res.Close()
 
 	// Resolve host:port.
-	host := cfg.URL.Hostname()
+	host := core.ASCIIHost(cfg.URL.Hostname())
 	port := cfg.URL.Port()
 	if port == "" {
 		port = "443"

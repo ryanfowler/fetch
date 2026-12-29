@@ -11,11 +11,12 @@ import (
 	"github.com/ryanfowler/fetch/internal/resolver"
 )
 
-func TestWebTransportDialUsesDefaultPort(t *testing.T) {
+func TestWebTransportDialAddress(t *testing.T) {
 	for _, tt := range []struct{ addr, host, port string }{
 		{"origin.test", "origin.test", "443"},
 		{"origin.test:", "origin.test", "443"},
 		{"origin.test:8443", "origin.test", "8443"},
+		{testIDN, testIDNASCII, "443"},
 		{"[2001:db8::1]", "2001:db8::1", "443"},
 		{"[2001:db8::1]:8443", "2001:db8::1", "8443"},
 	} {
@@ -29,8 +30,9 @@ func TestWebTransportDialUsesDefaultPort(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			var address string
+			var name, address string
 			ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+				DNSStart: func(info httptrace.DNSStartInfo) { name = info.Host },
 				ConnectStart: func(_, addr string) {
 					address = addr
 					cancel() // Nothing listens, so do not wait for an answer.
@@ -40,6 +42,9 @@ func TestWebTransportDialUsesDefaultPort(t *testing.T) {
 			if err == nil {
 				_ = conn.CloseWithError(0, "")
 				t.Fatal("dial succeeded after cancellation")
+			}
+			if name != tt.host {
+				t.Errorf("DNS name = %q, want %q", name, tt.host)
 			}
 			if want := net.JoinHostPort("127.0.0.1", tt.port); address != want {
 				t.Fatalf("connect address = %q, want %q (dial error: %v)", address, want, err)
