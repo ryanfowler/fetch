@@ -434,3 +434,24 @@ func TestBashRegisterDoesNotExpandCandidates(t *testing.T) {
 		t.Fatal("the bash script does not read candidates line by line")
 	}
 }
+
+func TestCompleteAfterFlagWithoutValue(t *testing.T) {
+	for _, words := range [][]string{{"--http2"}, {"--install-skill"}, {"--uninstall-skill"}, {"--install-skill", "auto"}} {
+		args := append([]string{"fetch"}, words...)
+		if got := Complete(Bash{}, append(args[:len(args):len(args)], "--form")); !strings.Contains(got, "--format ") {
+			t.Errorf("%q then --form = %q, want the --format flag", words, got)
+		}
+		if got := Complete(Bash{}, append(args[:len(args):len(args)], "--format", "")); !strings.Contains(got, "auto") {
+			t.Errorf("%q then --format = %q, want its values", words, got)
+		}
+	}
+}
+
+func TestCompleteAfterEndOfOptions(t *testing.T) {
+	want := Bash{}.Complete(nil)
+	for _, words := range [][]string{{"--", "--form"}, {"--install-skill", "--", "--form"}, {"--", "x", "--format", ""}} {
+		if got := Complete(Bash{}, append([]string{"fetch"}, words...)); got != want {
+			t.Errorf("%q = %q, want %q", words, got, want)
+		}
+	}
+}

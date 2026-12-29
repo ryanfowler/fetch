@@ -44,6 +44,11 @@ func Complete(shell Shell, args []string) string {
 			return shell.Complete(completeShortFlag(flags, short, arg[1:]))
 		}
 
+		if arg == "--" {
+			// All the words that follow are positional arguments.
+			return shell.Complete(nil)
+		}
+
 		// Parse long flag.
 		after, ok := strings.CutPrefix(arg, "--")
 		if ok {
@@ -56,9 +61,8 @@ func Complete(shell Shell, args []string) string {
 				if hasVal {
 					return shell.Complete(nil)
 				}
-				if len(args) == 1 {
-					return shell.Complete(nil)
-				}
+				// The alias supplies the value, so the next word is separate.
+				continue
 			}
 			if flag.Args == "" {
 				// Skip the arg if no arguments are expected.
@@ -66,6 +70,11 @@ func Complete(shell Shell, args []string) string {
 			}
 			if hasVal {
 				// arg=param, we can continue.
+				continue
+			}
+
+			if flag.OptionalArg && strings.HasPrefix(args[0], "-") {
+				// As in the CLI parser, the next word is a separate flag.
 				continue
 			}
 
