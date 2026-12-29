@@ -468,3 +468,34 @@ func TestSignReadsSessionTokenOnlyWithEnvironmentKeys(t *testing.T) {
 		t.Fatalf("Authorization = %q, want the explicit key", auth)
 	}
 }
+
+func TestSignUsesPunycodeHost(t *testing.T) {
+	cfg := Config{AccessKey: "AKID", SecretKey: "secret", Region: "us-east-1", Service: "execute-api"}
+	now := time.Unix(0, 0).UTC()
+	sign := func(rawURL, host string) *http.Request {
+		req, err := http.NewRequest("GET", rawURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if host != "" {
+			req.Host = host
+		}
+		if err := Sign(req, cfg, now); err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+	for _, test := range []struct{ rawURL, host, asciiURL string }{
+		{"https://münchen.example:443/a", "", "https://xn--mnchen-3ya.example/a"},
+		{"https://münchen.example:8443/a", "", "https://xn--mnchen-3ya.example:8443/a"},
+		{"https://other.example/a", "münchen.example:443", "https://xn--mnchen-3ya.example/a"},
+	} {
+		unicode, ascii := sign(test.rawURL, test.host), sign(test.asciiURL, "")
+		if unicode.Host != ascii.Host {
+			t.Errorf("Host = %q, want %q", unicode.Host, ascii.Host)
+		}
+		if got, want := unicode.Header.Get("Authorization"), ascii.Header.Get("Authorization"); got != want {
+			t.Errorf("Authorization = %q, want %q", got, want)
+		}
+	}
+}

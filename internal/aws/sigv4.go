@@ -16,6 +16,8 @@ import (
 	"time"
 	"unicode"
 
+	"golang.org/x/net/http/httpguts"
+
 	"github.com/ryanfowler/fetch/internal/body"
 	"github.com/ryanfowler/fetch/internal/core"
 )
@@ -291,11 +293,15 @@ func getSignedHeaders(req *http.Request) []core.KeyVal[string] {
 	return out
 }
 
-// signedHost returns the Host value to sign, without a default port.
+// signedHost returns the Host value to sign, without a default port. The value
+// must be equal to the value that net/http sends, which is in punycode form.
 func signedHost(req *http.Request) string {
 	host := req.URL.Host
 	if req.Host != "" {
 		host = req.Host
+	}
+	if ascii, err := httpguts.PunycodeHostPort(host); err == nil {
+		host = ascii
 	}
 	return sanitizeHostForHeader(host, req.URL.Scheme)
 }
