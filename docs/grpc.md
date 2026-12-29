@@ -492,6 +492,7 @@ by the bounded unary capture.
 
 ## Limitations
 
+- **Client/bidi streaming accepts only JSON messages**: A raw protobuf body is not split into messages. Use a raw body only with unary and server-streaming methods
 - **Client/bidi streaming requires a proto schema**: The `--proto-file` or `--proto-desc` flag must be provided so `fetch` can detect that a method is client-streaming
 - **gRPC-Web**: Standard gRPC protocol only, not gRPC-Web
 

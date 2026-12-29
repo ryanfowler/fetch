@@ -335,7 +335,7 @@ func streamGRPCRequest(data io.ReadCloser, mt *proto.MessageType) io.ReadCloser 
 				return
 			}
 			if err != nil {
-				pw.CloseWithError(fmt.Errorf("failed to decode JSON message: %w", err))
+				pw.CloseWithError(fmt.Errorf("failed to decode JSON message: %w (client- and bidirectional-streaming methods accept only JSON messages)", err))
 				return
 			}
 			if int64(len(raw)) > core.MaxCompositeMaterialization {
