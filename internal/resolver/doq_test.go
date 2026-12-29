@@ -17,6 +17,14 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
+// doqConnectContext gives a handshake more time than the five seconds that QUIC
+// uses by default. A handshake exceeded that time on a CI machine.
+func doqConnectContext(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 func TestDoQClientPipelinesQueriesOnSeparateStreams(t *testing.T) {
 	cert := makeTestCertificate(t, "resolver.test")
 	listener, err := quic.ListenAddr("127.0.0.1:0", &tls.Config{
@@ -66,7 +74,7 @@ func TestDoQClientPipelinesQueriesOnSeparateStreams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := NewDoQClient(context.Background(), DoQConfig{
+	client, err := NewDoQClient(doqConnectContext(t), DoQConfig{
 		Endpoint: endpoint,
 		Bootstrap: func(context.Context, string) ([]net.IPAddr, error) {
 			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
@@ -187,7 +195,7 @@ func TestDoQRejectsNonDoQALPN(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = NewDoQClient(context.Background(), DoQConfig{
+	_, err = NewDoQClient(doqConnectContext(t), DoQConfig{
 		Endpoint: endpoint,
 		Bootstrap: func(context.Context, string) ([]net.IPAddr, error) {
 			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
@@ -274,7 +282,7 @@ func TestDoQRejectsMalformedResponseFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := NewDoQClient(context.Background(), DoQConfig{
+	client, err := NewDoQClient(doqConnectContext(t), DoQConfig{
 		Endpoint: endpoint,
 		Bootstrap: func(context.Context, string) ([]net.IPAddr, error) {
 			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
@@ -341,7 +349,7 @@ func TestDoQRejectsResponseWithNonZeroID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := NewDoQClient(context.Background(), DoQConfig{
+	client, err := NewDoQClient(doqConnectContext(t), DoQConfig{
 		Endpoint: endpoint,
 		Bootstrap: func(context.Context, string) ([]net.IPAddr, error) {
 			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
@@ -390,7 +398,7 @@ func TestDoQQueryHonorsTimeoutAndAbruptClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := NewDoQClient(context.Background(), DoQConfig{
+	client, err := NewDoQClient(doqConnectContext(t), DoQConfig{
 		Endpoint: endpoint,
 		Bootstrap: func(context.Context, string) ([]net.IPAddr, error) {
 			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
@@ -524,7 +532,7 @@ func TestDoQRejectsAbruptRemoteClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := NewDoQClient(context.Background(), DoQConfig{
+	client, err := NewDoQClient(doqConnectContext(t), DoQConfig{
 		Endpoint: endpoint,
 		Bootstrap: func(context.Context, string) ([]net.IPAddr, error) {
 			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
