@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ryanfowler/fetch/internal/core"
+	"github.com/ryanfowler/fetch/internal/fileutil"
 )
 
 // Field describes one part of a multipart form.
@@ -154,6 +155,13 @@ func writeFilePart(mpw *multipart.Writer, field Field, snapshot fileSnapshot) er
 	}
 	if !opened.Mode().IsRegular() || !os.SameFile(snapshot.info, opened) || opened.Size() != snapshot.info.Size() {
 		return fmt.Errorf("multipart file changed: %s", filename)
+	}
+	sizeUnknown, err := fileutil.SizeUnknown(f, opened)
+	if err != nil {
+		return err
+	}
+	if sizeUnknown {
+		return writePart(mpw, field, f, f)
 	}
 
 	return writePart(mpw, field, f, &exactFileReader{
