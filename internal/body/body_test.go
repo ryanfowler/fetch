@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -226,4 +227,19 @@ type trackingReadCloser struct {
 func (r *trackingReadCloser) Close() error {
 	r.closed = true
 	return nil
+}
+
+func TestEmptyFileBodyHasKnownLength(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewFile(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if got := b.ContentLength(); got != 0 {
+		t.Fatalf("content length = %d, want 0", got)
+	}
 }

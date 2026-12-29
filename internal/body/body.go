@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/ryanfowler/fetch/internal/core"
+	"github.com/ryanfowler/fetch/internal/fileutil"
 )
 
 var (
@@ -133,6 +134,9 @@ func NewReaderAt(r io.ReaderAt, offset, length int64, contentType string) *Body 
 // NewFile creates a replayable, exact-length body for a regular file. Each
 // open verifies that the path still names the same regular file and has not
 // changed size since argument parsing.
+//
+// The length is unknown for a file that has content but reports a size of
+// zero, as files in /proc do.
 func NewFile(path, contentType string) (*Body, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -141,7 +145,11 @@ func NewFile(path, contentType string) (*Body, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("request body is not a regular file: %s", path)
 	}
-	return newFile(path, info, contentType), nil
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	return NewFileFromOpenFile(f, contentType)
 }
 
 // NewFileFromOpenFile converts an already-open regular file into a replayable
@@ -169,10 +177,18 @@ func NewFileFromOpenFile(f *os.File, contentType string) (body *Body, err error)
 		return nil, err
 	}
 	path := f.Name()
-	return newFile(path, info, contentType), nil
+	sizeUnknown, err := fileutil.SizeUnknown(f, info)
+	if err != nil {
+		return nil, err
+	}
+	return newFile(path, info, sizeUnknown, contentType), nil
 }
 
-func newFile(path string, info os.FileInfo, contentType string) *Body {
+func newFile(path string, info os.FileInfo, sizeUnknown bool, contentType string) *Body {
+	length := info.Size()
+	if sizeUnknown {
+		length = -1
+	}
 	return NewFactory(func() (io.ReadCloser, error) {
 		current, err := os.Stat(path)
 		if err != nil {
@@ -196,8 +212,11 @@ func newFile(path string, info os.FileInfo, contentType string) *Body {
 			}
 			return nil, fmt.Errorf("request body file changed: %s", path)
 		}
+		if sizeUnknown {
+			return f, nil
+		}
 		return &exactFileReader{file: f, remaining: info.Size(), expected: info.Size(), identity: info, path: path}, nil
-	}, info.Size(), contentType, true)
+	}, length, contentType, true)
 }
 
 // ContentType reports the source's declared content type, if any.
