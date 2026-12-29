@@ -218,15 +218,21 @@ func TestAltSvcIsSavedBeforeClose(t *testing.T) {
 		t.Fatal("alternative on another host was not saved")
 	})
 	t.Run("silent resolver", func(t *testing.T) {
-		got, elapsed := getAndClose(t, automaticH3DNS{silent: "\x03alt\x04test"[1:]}, `h3="alt.test:8443"; ma=60`)
-		if len(got) != 0 {
-			t.Fatalf("saved candidates = %+v, want none", got)
+		// Without the limit of altSvcCloseWait, Close always waits for the
+		// lookup timeout of one second. A slow machine can sometimes take almost
+		// as long with the limit, so allow retries.
+		var elapsed time.Duration
+		for range 5 {
+			var got []automaticH3Candidate
+			got, elapsed = getAndClose(t, automaticH3DNS{silent: "\x03alt\x04test"[1:]}, `h3="alt.test:8443"; ma=60`)
+			if len(got) != 0 {
+				t.Fatalf("saved candidates = %+v, want none", got)
+			}
+			if elapsed <= 800*time.Millisecond {
+				return
+			}
 		}
-		// Without the limit of altSvcCloseWait, Close waits for the DNS timeout
-		// of several seconds. A slow machine can take much longer than the limit.
-		if elapsed > 3*time.Second {
-			t.Fatalf("Close took %s, want a short bound", elapsed)
-		}
+		t.Fatalf("Close took %s, want a short bound", elapsed)
 	})
 }
 

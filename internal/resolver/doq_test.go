@@ -18,7 +18,7 @@ import (
 )
 
 // doqConnectContext gives a handshake more time than the five seconds that QUIC
-// uses by default. A busy CI machine can stop for longer than that.
+// uses by default. A handshake exceeded that time on a CI machine.
 func doqConnectContext(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
