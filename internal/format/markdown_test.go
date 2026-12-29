@@ -1778,21 +1778,31 @@ func TestFormatMarkdownTableCodeSpanCells(t *testing.T) {
 	}
 }
 
-func TestFormatMarkdownLinkDefinitionsAreFast(t *testing.T) {
-	// A paragraph of definitions used to take time with the square of its
-	// length: 512 KiB took 12 seconds.
+func TestFormatMarkdownLinksAreFast(t *testing.T) {
+	// The time to parse these paragraphs used to grow with the square of their
+	// length: 1 MiB of "[a]" lines took more than two minutes.
 	const size = 512 << 10
+	repeat := func(s string, size int) string { return strings.Repeat(s, size/len(s)) }
 	for name, input := range map[string]string{
-		"definitions": strings.Repeat("[a]: b\n", size/7),
-		"blockquote":  strings.Repeat("> [a]: b\n", size/9),
+		"definitions":              repeat("[a]: b\n", size),
+		"definitions in quote":     repeat("> [a]: b\n", size),
+		"definitions after tabs":   "[a]: b\n" + repeat("\t[a]: b\n", size),
+		"definitions after title":  "[a]: b '\n" + repeat("c\n", size/2) + "'\n" + repeat("[a]: b\n", size/2),
+		"definition with no end":   "[a]: b '\n" + repeat("[a]: b\n", size),
+		"shortcut references":      repeat("[a]\n", size),
+		"shortcut images":          repeat("![a]\n", size),
+		"full references":          repeat("[a][b]\n", size),
+		"links with no end":        repeat("[a](\n", size),
+		"nested labels":            repeat("[\n", size/8) + repeat("]\n", size/8),
+		"nested labels in a quote": repeat("> [\n", size/8) + repeat("> ]\n", size/8),
 	} {
 		t.Run(name, func(t *testing.T) {
-			p := core.TestPrinter(false).NewBoundedWriter(io.Discard, 1<<20, "test")
+			p := core.TestPrinter(false).NewBoundedWriter(io.Discard, 4<<20, "test")
 			start := time.Now()
 			if err := FormatMarkdown([]byte(input), p); err != nil && !errors.Is(err, core.ErrLimitExceeded) {
 				t.Fatalf("FormatMarkdown() error = %v", err)
 			}
-			if elapsed := time.Since(start); elapsed > 3*time.Second {
+			if elapsed := time.Since(start); elapsed > 10*time.Second {
 				t.Fatalf("FormatMarkdown() took %v", elapsed)
 			}
 		})

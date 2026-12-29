@@ -3,7 +3,6 @@ package format
 import (
 	"bytes"
 	"fmt"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -12,10 +11,7 @@ import (
 
 	"github.com/mattn/go-runewidth"
 	"github.com/yuin/goldmark/v2/ast"
-	"github.com/yuin/goldmark/v2/extension"
 	east "github.com/yuin/goldmark/v2/extension/ast"
-	"github.com/yuin/goldmark/v2/parser"
-	"github.com/yuin/goldmark/v2/text"
 	"github.com/yuin/goldmark/v2/util"
 )
 
@@ -31,17 +27,6 @@ const (
 	// emphasis inside emphasis, adds no visible style, and every pop
 	// re-applies the whole stack.
 	maxMarkdownStyleDepth = 16
-	// maxMarkdownTableCells is the most table cells that a document may
-	// contain before it is parsed without table support. The table parser
-	// pads every row to the column count of its header, so its work and
-	// memory grow with rows times columns: a 1 MiB body with one wide header
-	// can create tens of millions of cells.
-	maxMarkdownTableCells = 500_000
-	// maxMarkdownDefinitionLines is the most paragraph lines that are
-	// searched for link reference definitions at one time. For each
-	// definition, goldmark moves all remaining lines of the paragraph, so the
-	// work grows with the square of this number.
-	maxMarkdownDefinitionLines = 512
 )
 
 // MarkdownOptions controls terminal-only Markdown presentation.
@@ -92,16 +77,7 @@ func FormatMarkdownWithOptions(buf []byte, p *core.Printer, options MarkdownOpti
 	}
 	rest = truncateMarkdownBlockquoteOpeners(rest)
 
-	extensions := []parser.Extension{extension.NewStrikethroughParser()}
-	if markdownTableCells(rest) <= maxMarkdownTableCells {
-		extensions = append(extensions, extension.NewTableParser())
-	}
-	mdParser := parser.New(
-		parser.WithExtensions(extensions...),
-		// The priority of the transformer of goldmark is 100.
-		parser.WithParagraphTransformers(util.Prioritized[parser.ParagraphTransformer](markdownDefinitionTransformer{}, 99)),
-	)
-	doc := mdParser.Parse(rest)
+	doc := newMarkdownParser(rest, maxMarkdownDefinitionLines).Parse(rest)
 
 	width := 0
 	if p.IsTerminal() {
@@ -117,98 +93,6 @@ func FormatMarkdownWithOptions(buf []byte, p *core.Printer, options MarkdownOpti
 	}
 	r.tty = p.IsTerminal()
 	return ast.Walk(doc, r.walk)
-}
-
-// markdownDefinitionTransformer extracts the link reference definitions at the
-// start of a long paragraph in parts, so the work grows only with the length of
-// the paragraph. It leaves the last part to the transformer of goldmark, which
-// must run after it.
-//
-// In a paragraph with more than maxMarkdownDefinitionLines lines, a title that
-// has a line with a leading "[" can stay in the text. Its definition then has no
-// title, and the definitions after it also stay in the text.
-type markdownDefinitionTransformer struct{}
-
-func (markdownDefinitionTransformer) Transform(node *ast.Paragraph, reader text.Reader, pc parser.Context) {
-	lines := node.Source()
-	parent := node.Parent()
-	for len(lines) > maxMarkdownDefinitionLines {
-		// End the part before a line that can start a definition, because
-		// the title of the last definition can be on the next line.
-		end := maxMarkdownDefinitionLines
-		for end > 0 && !bytes.HasPrefix(bytes.TrimLeft(lines[end].Bytes(reader.Source()), " "), []byte("[")) {
-			end--
-		}
-		if end == 0 {
-			end = maxMarkdownDefinitionLines
-		}
-
-		part := ast.NewParagraph()
-		// goldmark changes the slice in place.
-		part.SetSource(slices.Clone(lines[:end]))
-		parent.InsertBefore(node, part)
-		parser.LinkReferenceParagraphTransformer.Transform(part, reader, pc)
-		rest := 0 // lines of the part that are not in a definition
-		if part.Parent() != nil {
-			rest = len(part.Source())
-			parent.RemoveChild(part)
-		}
-		if rest == end {
-			break
-		}
-		lines = lines[end-rest:]
-	}
-	node.SetSource(lines)
-}
-
-// markdownTableCells estimates the number of cells that the table parser
-// creates for src. The estimate is never lower than the real count; it can
-// be higher, which only makes table support more likely to be turned off.
-//
-// A table can start at any delimiter row, such as "|---|:-:|", inside a run
-// of non-blank lines, also after a blockquote or list marker, and it can
-// continue until a blank line. Each line of the run therefore counts as many
-// cells as the widest delimiter row seen so far in the run. As in goldmark,
-// only spaces and tabs make a line blank.
-func markdownTableCells(src []byte) int {
-	cells := 0
-	columns := 0 // widest delimiter row in the current run of lines
-	for line := range bytes.SplitSeq(src, []byte("\n")) {
-		if len(bytes.Trim(line, " \t\r")) == 0 {
-			columns = 0
-			continue
-		}
-		if n := markdownDelimiterColumns(line); n > columns {
-			// The header line before the delimiter also gets n cells.
-			cells += n
-			columns = n
-		}
-		cells += columns
-		if cells > maxMarkdownTableCells {
-			return cells
-		}
-	}
-	return cells
-}
-
-// markdownDelimiterColumns returns an upper bound for the number of columns
-// of line as a table delimiter row, or 0 if line cannot be one. Leading
-// blockquote and list markers are skipped.
-func markdownDelimiterColumns(line []byte) int {
-	line = bytes.TrimLeft(line, " \t>")
-	// An ordered list marker, such as "1." or "2)".
-	if digits := len(line) - len(bytes.TrimLeft(line, "0123456789")); digits > 0 && digits < len(line) && (line[digits] == '.' || line[digits] == ')') {
-		line = line[digits+1:]
-	}
-	if bytes.IndexByte(line, '-') < 0 {
-		return 0
-	}
-	for _, c := range line {
-		if !strings.ContainsRune("|-:+* \t>\r", rune(c)) {
-			return 0
-		}
-	}
-	return bytes.Count(line, []byte("|")) + 1
 }
 
 func markdownWidth(maxWidth, terminalWidth int) int {
