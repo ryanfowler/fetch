@@ -105,6 +105,21 @@ type ServiceCandidate struct {
 	TTLPresent    bool
 }
 
+// SupportsALPN reports whether the service supports protocol. RFC 9460 adds
+// http/1.1 to the advertised protocols of an HTTPS record, unless the record
+// has no-default-alpn.
+func (c ServiceCandidate) SupportsALPN(protocol string) bool {
+	if protocol == "http/1.1" && !c.NoDefaultALPN {
+		return true
+	}
+	for _, alpn := range c.ALPN {
+		if string(alpn) == protocol {
+			return true
+		}
+	}
+	return false
+}
+
 // HTTPSDiscovery is the result of following AliasMode and selecting usable
 // ServiceMode records. EffectiveTarget is the final target used for service
 // discovery, even when no usable ServiceMode record exists.

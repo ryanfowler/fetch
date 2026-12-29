@@ -198,32 +198,22 @@ func selectECHCandidate(discovery resolver.HTTPSDiscovery, version core.HTTPVers
 	return nil
 }
 
+// serviceSupportsECHProtocol reports whether the service supports a protocol
+// of version. The default version uses this only for TCP connections.
 func serviceSupportsECHProtocol(candidate resolver.ServiceCandidate, version core.HTTPVersion) bool {
 	if len(candidate.ALPN) == 0 {
 		return true
 	}
-	for _, alpn := range candidate.ALPN {
-		value := string(alpn)
-		switch version {
-		case core.HTTP1:
-			if value == "http/1.1" {
-				return true
-			}
-		case core.HTTP2:
-			if value == "h2" {
-				return true
-			}
-		case core.HTTP3:
-			if value == "h3" {
-				return true
-			}
-		default:
-			if value == "h2" || value == "http/1.1" {
-				return true
-			}
-		}
+	switch version {
+	case core.HTTP1:
+		return candidate.SupportsALPN("http/1.1")
+	case core.HTTP2:
+		return candidate.SupportsALPN("h2")
+	case core.HTTP3:
+		return candidate.SupportsALPN("h3")
+	default:
+		return candidate.SupportsALPN("h2") || candidate.SupportsALPN("http/1.1")
 	}
-	return false
 }
 
 // newECHHTTPDialTLS is used by net/http's HTTP/1 transport when ECH is

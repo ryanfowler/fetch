@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ryanfowler/fetch/internal/core"
 	"github.com/ryanfowler/fetch/internal/resolver"
 )
 
@@ -361,8 +362,8 @@ func TestCachedH3GateHoldsCandidatesUntilECHDiscovery(t *testing.T) {
 func TestDiscoveryAdvertisesECHIncludesHTTP3OnlyServices(t *testing.T) {
 	// An HTTP/3-only service with ECH is not a TCP ECH candidate, but the
 	// origin still advertises ECH, so cached candidates must not be dialed.
-	h3Only := resolver.ServiceCandidate{ALPN: [][]byte{[]byte("h3")}, ECH: []byte{1}}
-	if serviceAdvertisesTCP(h3Only) {
+	h3Only := resolver.ServiceCandidate{ALPN: [][]byte{[]byte("h3")}, NoDefaultALPN: true, ECH: []byte{1}}
+	if serviceSupportsECHProtocol(h3Only, core.HTTPDefault) {
 		t.Fatal("test service unexpectedly advertises TCP")
 	}
 	if !discoveryAdvertisesECH([]resolver.ServiceCandidate{{ALPN: [][]byte{[]byte("h2")}}, h3Only}) {
