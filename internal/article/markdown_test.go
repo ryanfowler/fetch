@@ -343,3 +343,60 @@ func TestConvertKeepsBlockStructure(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertKeepsContentOutsideListItems(t *testing.T) {
+	for _, test := range []struct{ input, want string }{
+		{"<ul><li>a</li><ul><li>nested</li></ul><li>c</li></ul>", "- a\n  - nested\n- c\n"},
+		{"<ol><li>a</li><ol><li>x</li><li>y</li></ol><li>b</li></ol>", "1. a\n   1. x\n   2. y\n2. b\n"},
+		{"<ul><ul><li>first</li></ul><li>b</li></ul>", "- - first\n- b\n"},
+		{"<ul><div><li>w</li><li>x</li></div></ul>", "- w\n- x\n"},
+		{"<ul>li<p>block</p><b>bold</b></ul>", "- li\n- block\n- **bold**\n"},
+		{"<ul>\n<li>a</li>\n<!-- note -->\n<li></li>\n<li>b</li>\n</ul>", "- a\n- b\n"},
+	} {
+		got, err := Convert(parseDocument(t, test.input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != test.want {
+			t.Errorf("Convert(%q) = %q, want %q", test.input, got, test.want)
+		}
+	}
+}
+
+func TestConvertBoundsDirectlyNestedLists(t *testing.T) {
+	for _, test := range []struct{ name, open, close string }{
+		{"lists", "<ul>", "</ul>"},
+		{"wrappers", "<div><li>item</li>", "</div>"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			nest := func(levels int) string {
+				input := "<ul>" + strings.Repeat(test.open, levels) + "<li>deepest</li>" + strings.Repeat(test.close, levels) + "</ul>"
+				got, err := Convert(parseDocument(t, input))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			if got := nest(10); !strings.Contains(got, "deepest") {
+				t.Errorf("10 levels = %q, want the deepest item", got)
+			}
+			if got := nest(MaxMarkdownDepth + 20); strings.Contains(got, "deepest") {
+				t.Error("nesting passed MaxMarkdownDepth")
+			}
+		})
+	}
+}
+
+func TestConvertCyclicLists(t *testing.T) {
+	list := &html.Node{Type: html.ElementNode, Data: "ul"}
+	list.FirstChild = list
+	wrapper := &html.Node{Type: html.ElementNode, Data: "div"}
+	item := &html.Node{Type: html.ElementNode, Data: "li", NextSibling: wrapper}
+	wrapper.FirstChild = item
+	outer := &html.Node{Type: html.ElementNode, Data: "ul", FirstChild: wrapper}
+	for _, root := range []*html.Node{list, outer} {
+		if _, err := Convert(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
