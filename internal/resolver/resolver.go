@@ -320,6 +320,7 @@ func (r *Resolver) ResolveAddressOverride(network, host, port string) (ResolvedE
 
 func resolveAddressOverride(entries []ResolveEntry, network, host, port string) (ResolvedEndpoint, bool, error) {
 	port = normalizeResolvePort(port)
+	name := normalizeResolveHost(host)
 	var exact, wildcard []net.IPAddr
 	for _, entry := range entries {
 		if normalizeResolvePort(entry.Port) != port {
@@ -328,7 +329,7 @@ func resolveAddressOverride(entries []ResolveEntry, network, host, port string) 
 		addr := net.IPAddr{IP: append(net.IP(nil), entry.IP...)}
 		if entry.Host == "*" {
 			wildcard = append(wildcard, addr)
-		} else if strings.EqualFold(strings.TrimSuffix(entry.Host, "."), strings.TrimSuffix(host, ".")) {
+		} else if strings.EqualFold(normalizeResolveHost(entry.Host), name) {
 			exact = append(exact, addr)
 		}
 	}
@@ -341,6 +342,10 @@ func resolveAddressOverride(entries []ResolveEntry, network, host, port string) 
 	}
 	endpoint, err := resolvedEndpoint(network, host, port, wildcard)
 	return endpoint, true, err
+}
+
+func normalizeResolveHost(host string) string {
+	return strings.TrimSuffix(core.ASCIIHost(host), ".")
 }
 
 func normalizeResolvePort(port string) string {

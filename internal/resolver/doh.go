@@ -97,7 +97,7 @@ func NewDOHClient(cfg DOHConfig) (*DOHClient, error) {
 		base.ForceAttemptHTTP2 = true
 		base.Proxy = cfg.Proxy
 		if serverURL.Scheme == "https" {
-			base.TLSClientConfig = dohTLSConfig(cfg, serverURL.Hostname())
+			base.TLSClientConfig = dohTLSConfig(cfg, core.ASCIIHost(serverURL.Hostname()))
 		}
 		dial := cfg.DialContext
 		if dial == nil {
@@ -162,7 +162,7 @@ func dohTLSConfig(cfg DOHConfig, serverName string) *tls.Config {
 }
 
 func dohDialContext(dial DialContextFunc, bootstrap BootstrapFunc, endpoint *Endpoint, serverURL *url.URL, resolve []ResolveEntry) DialContextFunc {
-	endpointHost := strings.TrimSuffix(serverURL.Hostname(), ".")
+	endpointHost := strings.TrimSuffix(core.ASCIIHost(serverURL.Hostname()), ".")
 	var bootstrapAddrs []net.IPAddr
 	if endpoint != nil {
 		for _, ip := range endpoint.BootstrapAddrs {

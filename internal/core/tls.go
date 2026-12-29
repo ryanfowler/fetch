@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/net/idna"
 )
 
 // TLSConfigOptions contains the settings shared by every TLS client in
@@ -78,6 +81,20 @@ func ValidateTLSVersions(min, max uint16) error {
 		return fmt.Errorf("TLS minimum version is greater than maximum version")
 	}
 	return nil
+}
+
+// ASCIIHost returns the form of a host name that DNS and TLS use. It applies
+// the same IDNA rules as net/http. It returns an ASCII name, and a name that
+// IDNA rejects, without a change.
+func ASCIIHost(host string) string {
+	if !strings.ContainsFunc(host, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		return host
+	}
+	ascii, err := idna.Lookup.ToASCII(host)
+	if err != nil {
+		return host
+	}
+	return ascii
 }
 
 // TLSVerificationName returns the certificate-verification name for a host.

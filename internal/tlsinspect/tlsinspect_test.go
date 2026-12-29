@@ -20,6 +20,7 @@ import (
 
 	"github.com/ryanfowler/fetch/internal/client"
 	"github.com/ryanfowler/fetch/internal/core"
+	"github.com/ryanfowler/fetch/internal/resolver"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -329,6 +330,32 @@ func TestInspectHTTP3UsesQUICAndH3ALPN(t *testing.T) {
 	}
 	if !strings.Contains(out, "quic-server") {
 		t.Fatalf("expected server chain in output, got:\n%s", out)
+	}
+}
+
+func TestInspectUsesASCIIHostName(t *testing.T) {
+	serverNames := make(chan string, 1)
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	server.TLS = &tls.Config{GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		serverNames <- hello.ServerName
+		return nil, nil
+	}}
+	server.StartTLS()
+	defer server.Close()
+	port := strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port)
+
+	p := newTestPrinter()
+	code := Inspect(t.Context(), p, &Config{
+		Insecure: true,
+		Resolve:  []resolver.ResolveEntry{{Host: "münchen.example", Port: port, IP: net.IPv4(127, 0, 0, 1)}},
+		Timeout:  5 * time.Second,
+		URL:      &url.URL{Scheme: "https", Host: "münchen.example:" + port},
+	})
+	if code != 0 {
+		t.Fatalf("Inspect() exit code = %d, output:\n%s", code, p.Bytes())
+	}
+	if got := <-serverNames; got != "xn--mnchen-3ya.example" {
+		t.Fatalf("server name = %q, want the ASCII name", got)
 	}
 }
 

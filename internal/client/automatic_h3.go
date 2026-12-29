@@ -484,6 +484,24 @@ func (t *automaticHTTP3Transport) RoundTrip(req *http.Request) (*http.Response, 
 	if req == nil {
 		return t.fallback.RoundTrip(req)
 	}
+	if req.URL != nil {
+		// DNS, TLS, static addresses, and cache keys must all use the ASCII
+		// host name. The response keeps the request of the caller.
+		if host := core.ASCIIHost(req.URL.Hostname()); host != req.URL.Hostname() {
+			asciiURL := *req.URL
+			asciiURL.Host = host
+			if port := req.URL.Port(); port != "" {
+				asciiURL.Host = net.JoinHostPort(host, port)
+			}
+			asciiReq := req.WithContext(req.Context())
+			asciiReq.URL = &asciiURL
+			resp, err := t.RoundTrip(asciiReq)
+			if resp != nil {
+				resp.Request = req
+			}
+			return resp, err
+		}
+	}
 	proxy, err := ProxyForURL(nil, req.URL)
 	if err != nil {
 		return nil, err

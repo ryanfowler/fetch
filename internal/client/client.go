@@ -1377,7 +1377,7 @@ func SameOrigin(a, b *url.URL) bool {
 	if a == nil || b == nil || !strings.EqualFold(a.Scheme, b.Scheme) {
 		return false
 	}
-	if !strings.EqualFold(a.Hostname(), b.Hostname()) {
+	if !strings.EqualFold(core.ASCIIHost(a.Hostname()), core.ASCIIHost(b.Hostname())) {
 		return false
 	}
 	return originPort(a) == originPort(b)
@@ -1781,7 +1781,7 @@ func cookieScopeForRequest(u *url.URL) cookieScope {
 		return scope
 	}
 	scope.origin = cloneURLWithoutUserinfo(u)
-	scope.domain = strings.ToLower(u.Hostname())
+	scope.domain = strings.ToLower(core.ASCIIHost(u.Hostname()))
 	return scope
 }
 
@@ -1791,7 +1791,7 @@ func cookieScopeForSetCookie(u *url.URL, cookie *http.Cookie) cookieScope {
 		return scope
 	}
 	if cookie.Domain != "" {
-		scope.domain = strings.ToLower(strings.TrimPrefix(cookie.Domain, "."))
+		scope.domain = strings.ToLower(core.ASCIIHost(strings.TrimPrefix(cookie.Domain, ".")))
 		scope.hostOnly = false
 	}
 	if strings.HasPrefix(cookie.Path, "/") {
@@ -1992,7 +1992,7 @@ func cookieScopeMatchesRequest(scope cookieScope, u *url.URL) bool {
 	if scope.secure && !strings.EqualFold(u.Scheme, "https") {
 		return false
 	}
-	host := strings.ToLower(u.Hostname())
+	host := strings.ToLower(core.ASCIIHost(u.Hostname()))
 	if scope.hostOnly {
 		if host != scope.domain {
 			return false
