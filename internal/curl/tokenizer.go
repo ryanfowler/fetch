@@ -62,7 +62,7 @@ func tokenize(s string) ([]string, error) {
 			hasContent = true
 
 		case '"':
-			// Double-quoted string: backslash escapes for ", \, $, `
+			// Double-quoted string: backslash escapes for ", \, $, `, newline
 			i++
 			for i < len(s) && s[i] != '"' {
 				if s[i] == '\\' && i+1 < len(s) {
@@ -72,6 +72,16 @@ func tokenize(s string) ([]string, error) {
 						current.WriteByte(next)
 						i += 2
 						continue
+					case '\n':
+						// Line continuation: skip backslash and newline.
+						i += 2
+						continue
+					case '\r':
+						if i+2 < len(s) && s[i+2] == '\n' {
+							// Line continuation with a Windows line ending.
+							i += 3
+							continue
+						}
 					}
 				}
 				current.WriteByte(s[i])

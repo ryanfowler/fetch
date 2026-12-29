@@ -1355,3 +1355,20 @@ func TestParseBrowserCopyAsCurlWithANSICQuoting(t *testing.T) {
 	}
 	assertDataValues(t, "DataValues", result.DataValues, []DataValue{{Value: "{\"note\":\"it's\nfine\"}", Kind: DataRaw}})
 }
+
+func TestTokenizeContinuationInDoubleQuotes(t *testing.T) {
+	for input, want := range map[string]string{
+		"\"a=1&\\\nb=2\"":   "a=1&b=2",
+		"\"a=1&\\\r\nb=2\"": "a=1&b=2",
+		"\"a\nb\"":          "a\nb",
+		"\"a\\\\\nb\"":      "a\\\nb",
+		"\"a\\\rb\"":        "a\\\rb",
+		"'a\\\nb'":          "a\\\nb",
+	} {
+		got, err := tokenize(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSliceEqual(t, input, got, []string{want})
+	}
+}
