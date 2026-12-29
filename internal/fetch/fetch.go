@@ -152,7 +152,7 @@ func Fetch(ctx context.Context, r *Request) int {
 	if err == nil {
 		return code
 	}
-	if core.IsBrokenPipe(err) {
+	if errors.Is(err, core.ErrOutputClosed) {
 		return 0
 	}
 
@@ -482,7 +482,7 @@ func printDryRunBodyPreview(ctx context.Context, p *core.Printer, source *body.B
 			}
 			core.WriteWarningMsgIf(p, "request body preview truncated at 1024 bytes", silent)
 		}
-		return p.Flush()
+		return core.OutputError(p.Flush())
 	}
 
 	core.WriteWarningMsgIf(p, "the request body appears to be binary", silent)
