@@ -121,14 +121,15 @@ func (c *Client) webTransportDial(ctx context.Context, addr string, tlsCfg *tls.
 			}
 			echResolver = nil // authoritative --resolve does not trigger discovery
 		}
-		ech, echErr := DiscoverECHForConnection(connectCtx, echResolver, host, endpoint.Port, baseTLS, c.echMode, core.HTTP3)
+		ech, echErr := DiscoverECHForConnection(connectCtx, echResolver, host, port, baseTLS, c.echMode, core.HTTP3)
 		if echErr != nil {
 			return nil, echErr
 		}
 		baseTLS = ech.TLSConfig()
-		if targetHost, targetPort := ech.Target(); targetHost != "" {
-			host, endpoint.Port = targetHost, targetPort
-			portNumber, _ = strconv.Atoi(targetPort)
+		if ech.Offered() {
+			// Without an ECH configuration, keep the service selected above.
+			host, endpoint.Port = ech.Target()
+			portNumber, _ = strconv.Atoi(endpoint.Port)
 		}
 		if addresses := ech.Addresses(); len(addresses) > 0 {
 			endpoint.Addrs = addresses

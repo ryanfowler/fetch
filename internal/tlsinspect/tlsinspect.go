@@ -155,7 +155,7 @@ func InspectWithError(ctx context.Context, output, errorOutput *core.Printer, cf
 		defer cancel()
 	}
 
-	// ECH discovery is host-scoped and shares the inspection deadline with
+	// ECH discovery is origin-scoped and shares the inspection deadline with
 	// address resolution and the TLS handshake. The returned target may differ
 	// from the origin for an HTTPS/SVCB ServiceMode record.
 	var echConfig *client.ECHConnectionConfig

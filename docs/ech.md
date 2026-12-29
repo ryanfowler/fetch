@@ -24,7 +24,9 @@ on the socket, and `on` fails for HTTPS requests.
 
 ## Discovery and downgrade safety
 
-HTTPS/SVCB discovery is scoped to the effective host and configured resolver.
+HTTPS/SVCB discovery is scoped to the effective origin and configured resolver.
+For port 443, `fetch` queries the HTTPS records of the host. For any other port,
+it queries `_PORT._https.HOST`, for example `_8443._https.example.com`.
 Validated ECH configurations keep DNS priority order. Authenticated resolver
 transport, parsing, and malformed-RRset failures are not silently downgraded.
 Authenticated no-data results may continue according to the selected mode.
@@ -32,7 +34,7 @@ Unverified resolver failures may fall back with a verbose warning.
 
 At `-vvv`, `fetch` warns once when discovery uses system or plaintext DNS, or an
 encrypted resolver whose certificate verification is disabled. `--silent`
-suppresses that warning. Redirects perform fresh host-scoped discovery.
+suppresses that warning. Redirects perform fresh origin-scoped discovery.
 
 ## Inspection
 

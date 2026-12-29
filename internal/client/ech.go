@@ -145,7 +145,7 @@ func discoverECHForConnection(ctx context.Context, res *resolver.Resolver, host,
 	return result, nil
 }
 
-// DiscoverECHForConnection performs host-scoped HTTPS/SVCB discovery and
+// DiscoverECHForConnection performs origin-scoped HTTPS/SVCB discovery and
 // prepares the TLS configuration for an inspection or application dial.
 func DiscoverECHForConnection(ctx context.Context, res *resolver.Resolver, host, port string, base *tls.Config, mode core.ECHMode, version core.HTTPVersion) (*ECHConnectionConfig, error) {
 	return discoverECHForConnection(ctx, res, host, port, base, mode, version)
