@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -264,5 +265,49 @@ func TestResolveHTTPSDoesNotResolveOriginForDifferentServiceTarget(t *testing.T)
 	}
 	if lookedUp != "service.example." || result.Candidates[0].TargetName.String() != lookedUp {
 		t.Fatalf("lookup target = %q, candidate = %s", lookedUp, result.Candidates[0].TargetName)
+	}
+}
+
+func TestResolveHTTPSSkipsServicesWithoutAddresses(t *testing.T) {
+	origin, _ := ParseName("origin.example")
+	record := func(priority uint16, target string) Record {
+		return Record{Owner: origin, Type: dnsTypeHTTPS, Class: 1, RData: svcbRData(priority, []string{target, "example"})}
+	}
+	notFound := &RCodeError{Prefix: "DNS response", Code: rcodeNXDomain}
+	serverFailure := &RCodeError{Prefix: "DNS response", Code: 2}
+	for _, test := range []struct {
+		name          string
+		failures      map[string]error
+		authenticated bool
+		want          []string
+		wantErr       error
+	}{
+		{name: "first", failures: map[string]error{"a.example.": notFound}, want: []string{"b.example."}},
+		{name: "last", failures: map[string]error{"b.example.": notFound}, want: []string{"a.example."}},
+		{name: "last, unverified server failure", failures: map[string]error{"b.example.": serverFailure}, want: []string{"a.example."}},
+		{name: "last, verified not found", failures: map[string]error{"b.example.": notFound}, authenticated: true, want: []string{"a.example."}},
+		{name: "last, verified server failure", failures: map[string]error{"b.example.": serverFailure}, authenticated: true, want: []string{"a.example."}, wantErr: serverFailure},
+		{name: "all", failures: map[string]error{"a.example.": notFound, "b.example.": serverFailure}, wantErr: notFound},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := ResolveHTTPS(t.Context(), "origin.example", func(context.Context, string) ([]Record, error) {
+				return []Record{record(1, "a"), record(2, "b")}, nil
+			}, func(_ context.Context, name string) ([]net.IPAddr, error) {
+				if err := test.failures[name]; err != nil {
+					return nil, err
+				}
+				return []net.IPAddr{{IP: net.ParseIP("203.0.113.4")}}, nil
+			}, ServiceDiscoveryOptions{Authenticated: test.authenticated})
+			if !errors.Is(err, test.wantErr) {
+				t.Fatalf("err = %v, want %v", err, test.wantErr)
+			}
+			var got []string
+			for _, candidate := range result.Candidates {
+				got = append(got, candidate.TargetName.String())
+			}
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("candidates = %v, want %v", got, test.want)
+			}
+		})
 	}
 }

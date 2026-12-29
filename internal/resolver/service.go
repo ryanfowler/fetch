@@ -258,6 +258,7 @@ func ResolveHTTPS(ctx context.Context, host string, records HTTPSRecordLookup, a
 		}
 		services = SortSVCBRecords(services, options.RandomInt)
 		result.Candidates = make([]ServiceCandidate, 0, len(services))
+		var unusable error // the failure of the first service that has no address
 		for _, service := range services {
 			target := service.Target
 			// In ServiceMode, the root target means the owner of this RRset,
@@ -308,8 +309,16 @@ func ResolveHTTPS(ctx context.Context, host string, records HTTPSRecordLookup, a
 				resolved, resolveErr := resolveServiceAddresses(ctx, candidate.TargetName.String(), candidate.Hints, addresses)
 				if resolveErr != nil {
 					classified := classifyDiscoveryError(ctx, resolveErr, options.Authenticated)
-					if len(candidate.Addresses) == 0 || !MayDowngrade(classified) {
+					if !MayDowngrade(classified) {
 						return result, classified
+					}
+					if len(candidate.Addresses) == 0 {
+						// A client can use any other service of the RRset, so
+						// one target without addresses must not hide the rest.
+						if unusable == nil {
+							unusable = classified
+						}
+						continue
 					}
 				} else {
 					candidate.Addresses = appendAddressLists(candidate.Addresses, resolved)
@@ -317,6 +326,9 @@ func ResolveHTTPS(ctx context.Context, host string, records HTTPSRecordLookup, a
 			}
 			mergeDiscoveryTTL(&result, service.TTL, service.TTLPresent)
 			result.Candidates = append(result.Candidates, candidate)
+		}
+		if len(result.Candidates) == 0 {
+			return result, unusable
 		}
 		return result, nil
 	}
