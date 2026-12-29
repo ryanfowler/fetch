@@ -411,6 +411,17 @@ func (r *patternReader) Close() error {
 	return nil
 }
 
+func TestStreamGRPCRequestExplainsJSONRequirement(t *testing.T) {
+	input := io.NopCloser(strings.NewReader("\n\x02hi"))
+	_, err := io.ReadAll(streamGRPCRequest(input, testMessageType(t)))
+	if err == nil || !strings.Contains(err.Error(), "accept only JSON messages") {
+		t.Fatalf("raw protobuf error = %v, want the JSON requirement", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Fatalf("raw protobuf error %v does not wrap the decode error", err)
+	}
+}
+
 func TestStreamGRPCRequestClosesBody(t *testing.T) {
 	mt := testMessageType(t)
 	body := &trackingReadCloser{Reader: strings.NewReader(`{"name":"hello"}`)}
