@@ -473,14 +473,19 @@ func NewClient(cfg ClientConfig) *Client {
 	if cfg.UnixSocket == "" && useUnifiedProxyTransport(cfg.Proxy) {
 		// DoH is constructed by the resolver before the application transport
 		// exists. Replace it now so HTTPS proxy verification and SOCKS
-		// hostname semantics are shared with ordinary requests. Proxy
-		// endpoints themselves use platform bootstrap to avoid resolving a
-		// DoH proxy through that same DoH endpoint.
+		// hostname semantics are shared with ordinary requests. The
+		// hostnames of the DoH endpoint and of its proxy use platform
+		// bootstrap, because a lookup through the endpoint would recurse.
 		// The ECH policy applies to the origin. A DoH endpoint cannot discover
 		// its own ECH configuration through itself.
 		dohCfg := cfg
 		dohCfg.ECH = core.ECHOff
-		dohTransport := newUnifiedProxyTransport(dohCfg, baseDial, res, tlsConfig)
+		bootstrap := resolver.New(resolver.Config{
+			Resolve:            cfg.Resolve,
+			SystemLookupIPAddr: cfg.SystemLookupIPAddr,
+		})
+		bootstrapDial := NewResolverDialer(bootstrap, cfg.ConnectTimeout).DialContext
+		dohTransport := newUnifiedProxyTransport(dohCfg, bootstrapDial, bootstrap, tlsConfig)
 		dohTransport.proxyBase = func(ctx context.Context, network, address string) (net.Conn, error) {
 			var dialer net.Dialer
 			return dialer.DialContext(ctx, network, address)
