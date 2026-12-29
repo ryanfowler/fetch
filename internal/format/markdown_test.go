@@ -1777,3 +1777,48 @@ func TestFormatMarkdownTableCodeSpanCells(t *testing.T) {
 		t.Fatalf("output = %q, want it to contain %q", got, want)
 	}
 }
+
+func TestFormatMarkdownLinkDefinitionsAreFast(t *testing.T) {
+	// A paragraph of definitions used to take time with the square of its
+	// length: 512 KiB took 12 seconds.
+	const size = 512 << 10
+	for name, input := range map[string]string{
+		"definitions": strings.Repeat("[a]: b\n", size/7),
+		"blockquote":  strings.Repeat("> [a]: b\n", size/9),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := core.TestPrinter(false).NewBoundedWriter(io.Discard, 1<<20, "test")
+			start := time.Now()
+			if err := FormatMarkdown([]byte(input), p); err != nil && !errors.Is(err, core.ErrLimitExceeded) {
+				t.Fatalf("FormatMarkdown() error = %v", err)
+			}
+			if elapsed := time.Since(start); elapsed > 3*time.Second {
+				t.Fatalf("FormatMarkdown() took %v", elapsed)
+			}
+		})
+	}
+}
+
+func TestFormatMarkdownKeepsManyLinkDefinitions(t *testing.T) {
+	// The definitions span more than one part. Titles are on their own lines,
+	// so some parts would end between a destination and its title.
+	const count = 2 * maxMarkdownDefinitionLines
+	var input, want strings.Builder
+	for _, i := range []int{0, 1, count / 2, count - 1} {
+		fmt.Fprintf(&input, "[text][ref%d]\n\n", i)
+		fmt.Fprintf(&want, "[text](https://example.com/%d)\n\n", i)
+	}
+	for i := range count {
+		fmt.Fprintf(&input, "[ref%d]: https://example.com/%d\n  'title'\n", i, i)
+	}
+	input.WriteString("last [text][ref7] line\n")
+	want.WriteString("last [text](https://example.com/7) line\n")
+
+	p := core.TestPrinter(false)
+	if err := FormatMarkdown([]byte(input.String()), p); err != nil {
+		t.Fatalf("FormatMarkdown() error = %v", err)
+	}
+	if got := string(p.Bytes()); got != want.String() {
+		t.Fatalf("FormatMarkdown() = %q, want %q", got, want.String())
+	}
+}
