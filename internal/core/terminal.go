@@ -526,3 +526,17 @@ func IsBrokenPipe(err error) bool {
 		strings.Contains(message, "broken pipe") ||
 		strings.Contains(message, "pipe has been ended")
 }
+
+// ErrOutputClosed marks an error from a write to the program's output after
+// the reader of that output closed it. A broken pipe alone does not identify
+// its source: a request that fails on the network can report the same error.
+var ErrOutputClosed = errors.New("output closed")
+
+// OutputError adds ErrOutputClosed to err when err is a broken pipe. Use it
+// only for errors from writes to the program's output.
+func OutputError(err error) error {
+	if !IsBrokenPipe(err) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrOutputClosed, err)
+}

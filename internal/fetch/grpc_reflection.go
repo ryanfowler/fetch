@@ -678,9 +678,6 @@ func DiscoverGRPC(ctx context.Context, r *Request) int {
 		return code
 	}
 
-	if core.IsBrokenPipe(err) {
-		return 0
-	}
 	p := r.PrinterHandle.Stderr()
 	core.WriteErrorMsgNoFlush(p, err)
 	p.Flush()

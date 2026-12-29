@@ -110,7 +110,7 @@ func StreamContext(ctx context.Context, src io.Reader, mode core.PagerMode, stdo
 	// non-closable reader, such as in-memory text, does not block on reads.
 	copyDone := make(chan copyResult, 1)
 	go func() {
-		_, copyErr := io.Copy(stdin, src)
+		_, copyErr := io.Copy(outputWriter{stdin}, src)
 		_ = stdin.Close()
 		copyDone <- copyResult{copyErr: copyErr}
 	}()
@@ -175,7 +175,7 @@ func stopPager(cmd *exec.Cmd, waitDone <-chan error) {
 }
 
 func pagerResult(copyErr, waitErr error, sourceClosed bool) error {
-	if copyErr != nil && waitErr == nil && !core.IsBrokenPipe(copyErr) && !(sourceClosed && isClosedPagerInput(copyErr)) {
+	if copyErr != nil && waitErr == nil && !errors.Is(copyErr, core.ErrOutputClosed) && !(sourceClosed && isClosedPagerInput(copyErr)) {
 		return copyErr
 	}
 	if waitErr != nil && !isEarlyPagerExit(waitErr) {
@@ -188,17 +188,26 @@ type copyResult struct {
 	copyErr error
 }
 
+// outputWriter marks broken-pipe errors from the output, so that they are not
+// confused with the same errors from the source of a copy.
+type outputWriter struct{ dst io.Writer }
+
+func (w outputWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	return n, core.OutputError(err)
+}
+
 func copyContext(ctx context.Context, src io.Reader, dst io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if _, ok := src.(io.Closer); !ok {
-		_, err := io.Copy(dst, src)
+		_, err := io.Copy(outputWriter{dst}, src)
 		return err
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := io.Copy(dst, src)
+		_, err := io.Copy(outputWriter{dst}, src)
 		done <- err
 	}()
 	select {

@@ -101,7 +101,7 @@ func runStream(ctx context.Context, cfg Config) error {
 				write = io.ErrShortWrite
 			}
 			if write != nil {
-				readErr = fmt.Errorf("write WebTransport stream output: %w", write)
+				readErr = fmt.Errorf("write WebTransport stream output: %w", core.OutputError(write))
 				outputErr = true
 				cancel()
 				_ = cfg.Session.Close()
@@ -121,7 +121,7 @@ func runStream(ctx context.Context, cfg Config) error {
 	}
 	if safe != nil && readErr == nil {
 		if err := safe.Flush(); err != nil {
-			readErr = fmt.Errorf("write WebTransport stream output: %w", err)
+			readErr = fmt.Errorf("write WebTransport stream output: %w", core.OutputError(err))
 			outputErr = true
 			cancel()
 			_ = cfg.Session.Close()
@@ -300,7 +300,7 @@ func receiveDatagrams(ctx context.Context, cfg Config) error {
 		}
 		if err != nil {
 			_ = cfg.Session.Close()
-			return fmt.Errorf("write WebTransport datagram output: %w", err)
+			return fmt.Errorf("write WebTransport datagram output: %w", core.OutputError(err))
 		}
 		seq++
 	}
