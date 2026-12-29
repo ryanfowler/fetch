@@ -764,11 +764,10 @@ func formatResponse(ctx context.Context, r *Request, resp *http.Response, cc *cl
 	// the response streaming instead of buffering a formatting-sized body.
 	var prefix []byte
 	if contentType == format.TypeUnknown {
-		prefix, err = io.ReadAll(io.LimitReader(resp.Body, 1024))
+		prefix, contentType, err = format.SniffReader(resp.Body)
 		if err != nil {
 			return nil, err
 		}
-		contentType = format.SniffContentType(prefix)
 		if contentType == format.TypeUnknown || (contentType == format.TypeImage && rawImage) {
 			return newUntrustedResponseReader(newReaderWithCloser(io.MultiReader(bytes.NewReader(prefix), resp.Body), resp.Body)), nil
 		}
