@@ -11,18 +11,6 @@ import (
 	"github.com/ryanfowler/fetch/internal/resolver"
 )
 
-func serviceAdvertisesTCP(candidate resolver.ServiceCandidate) bool {
-	if len(candidate.ALPN) == 0 {
-		return true
-	}
-	for _, alpn := range candidate.ALPN {
-		if string(alpn) == "h2" || string(alpn) == "http/1.1" {
-			return true
-		}
-	}
-	return false
-}
-
 func cloneServiceCandidates(values []resolver.ServiceCandidate) []resolver.ServiceCandidate {
 	out := make([]resolver.ServiceCandidate, len(values))
 	copy(out, values)

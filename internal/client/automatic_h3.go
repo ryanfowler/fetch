@@ -793,7 +793,7 @@ func (t *automaticHTTP3Transport) prepare(ctx context.Context, origin *url.URL, 
 			values := make([]automaticH3Candidate, 0, len(discovery.Candidates))
 			echCandidates := make([]resolver.ServiceCandidate, 0, len(discovery.Candidates))
 			for _, service := range discovery.Candidates {
-				if len(service.ECH) > 0 && serviceAdvertisesTCP(service) {
+				if len(service.ECH) > 0 && serviceSupportsECHProtocol(service, core.HTTPDefault) {
 					echCandidates = append(echCandidates, service)
 				}
 				if !serviceAdvertisesH3(service) || len(service.Addresses) == 0 {

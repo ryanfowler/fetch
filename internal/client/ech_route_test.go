@@ -74,9 +74,10 @@ func (o *echTestOrigin) port(t *testing.T) int {
 }
 
 // startServiceDNS answers A queries with 127.0.0.1, and HTTPS queries with a
-// record that has configList. A nil configList means that no HTTPS record
+// record that has configList and the encoded service parameters in params,
+// whose keys must be less than 3. A nil configList means that no HTTPS record
 // exists. The returned counter holds the number of queries.
-func startServiceDNS(t *testing.T, port int, configList []byte) (*resolver.Endpoint, *atomic.Int32) {
+func startServiceDNS(t *testing.T, port int, configList []byte, params ...byte) (*resolver.Endpoint, *atomic.Int32) {
 	t.Helper()
 	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -106,7 +107,8 @@ func startServiceDNS(t *testing.T, port int, configList []byte) (*resolver.Endpo
 			case qtype == testDNSTypeA:
 				data = []byte{127, 0, 0, 1}
 			case qtype == testDNSTypeHTTPS && configList != nil:
-				data = append(data, 0, 1, 0)    // Priority 1, target ".".
+				data = append(data, 0, 1, 0) // Priority 1, target ".".
+				data = append(data, params...)
 				data = append(data, 0, 3, 0, 2) // port
 				data = appendUint16(data, uint16(port))
 				data = append(data, 0, 5) // ech
