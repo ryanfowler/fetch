@@ -123,8 +123,11 @@ type HTTPSDiscovery struct {
 }
 
 // ServiceDiscoveryOptions controls the resolver-independent discovery engine.
-// DefaultPort is used when a service record does not advertise port 443.
 type ServiceDiscoveryOptions struct {
+	// QueryName is the first name to query. It can have a prefix that the
+	// origin does not have. The root name means the origin itself.
+	QueryName Name
+	// DefaultPort is used when a service record does not advertise a port.
 	DefaultPort   uint16
 	MaxAliasDepth int
 	RandomInt     func(int) int
@@ -157,7 +160,12 @@ func ResolveHTTPS(ctx context.Context, host string, records HTTPSRecordLookup, a
 	}
 
 	result := HTTPSDiscovery{Origin: origin, EffectiveTarget: origin, FallbackPort: options.DefaultPort}
+	// EffectiveTarget stays the origin until an alias is followed. A prefixed
+	// query name is only the owner of the records, not a host to fall back to.
 	current := origin
+	if len(options.QueryName.labels) > 0 {
+		current = options.QueryName
+	}
 	seen := map[string]struct{}{nameKey(current): {}}
 
 	for depth := 0; ; depth++ {
@@ -167,8 +175,8 @@ func ResolveHTTPS(ctx context.Context, host string, records HTTPSRecordLookup, a
 		answer, err := records(ctx, current.String())
 		if err != nil {
 			classified := classifyDiscoveryError(ctx, err, options.Authenticated)
-			if !current.Equal(origin) && addresses != nil && MayDowngrade(classified) {
-				fallback, fallbackErr := resolveServiceAddresses(ctx, current.String(), nil, addresses)
+			if !result.EffectiveTarget.Equal(origin) && addresses != nil && MayDowngrade(classified) {
+				fallback, fallbackErr := resolveServiceAddresses(ctx, result.EffectiveTarget.String(), nil, addresses)
 				if fallbackErr == nil {
 					result.FallbackAddresses = fallback
 				} else if endedByCaller(ctx, fallbackErr) {
@@ -223,10 +231,9 @@ func ResolveHTTPS(ctx context.Context, host string, records HTTPSRecordLookup, a
 			continue
 		}
 
-		result.EffectiveTarget = current
 		if len(services) == 0 {
-			if !current.Equal(origin) && addresses != nil {
-				fallback, fallbackErr := resolveServiceAddresses(ctx, current.String(), nil, addresses)
+			if !result.EffectiveTarget.Equal(origin) && addresses != nil {
+				fallback, fallbackErr := resolveServiceAddresses(ctx, result.EffectiveTarget.String(), nil, addresses)
 				if fallbackErr != nil {
 					return result, classifyDiscoveryError(ctx, fallbackErr, options.Authenticated)
 				}
@@ -239,7 +246,8 @@ func ResolveHTTPS(ctx context.Context, host string, records HTTPSRecordLookup, a
 		for _, service := range services {
 			target := service.Target
 			// In ServiceMode, the root target means the owner of this RRset,
-			// not the origin name that started AliasMode processing.
+			// not the origin name that started AliasMode processing. The
+			// owner keeps its port prefix (RFC 9460 sections 2.5.2 and 10.3).
 			if target.String() == "." {
 				target = service.Owner
 				if target.String() == "." {
@@ -424,7 +432,7 @@ func (r *Resolver) LookupSVCBRecords(ctx context.Context, host string) ([]Record
 }
 
 // DiscoverHTTPS follows the configured resolver's HTTPS AliasMode and returns
-// effective service/address candidates for the supplied origin.
+// effective service/address candidates for the origin https://host:defaultPort.
 func (r *Resolver) DiscoverHTTPS(ctx context.Context, host string, defaultPort uint16, randomInt func(int) int) (HTTPSDiscovery, error) {
 	return r.DiscoverService(ctx, host, dnsTypeHTTPS, defaultPort, randomInt)
 }
@@ -479,10 +487,33 @@ func (r *Resolver) DiscoverService(ctx context.Context, host string, typ uint16,
 		}
 		return values, nil
 	}
-	result, err := ResolveHTTPS(ctx, host, lookup, addressLookup, ServiceDiscoveryOptions{DefaultPort: defaultPort, RandomInt: randomInt, Authenticated: authenticated})
+	options := ServiceDiscoveryOptions{DefaultPort: defaultPort, RandomInt: randomInt, Authenticated: authenticated}
+	if typ == dnsTypeHTTPS {
+		origin, err := ParseName(host)
+		if err != nil {
+			return HTTPSDiscovery{}, err
+		}
+		options.QueryName = httpsQueryName(origin, defaultPort)
+		if options.QueryName.validate() != nil {
+			// No record can exist for a name that is too long with its prefix.
+			return HTTPSDiscovery{}, &DiscoveryError{Kind: DiscoveryFailureNODATA, Err: errDNSNoData}
+		}
+	}
+	result, err := ResolveHTTPS(ctx, host, lookup, addressLookup, options)
 	result.Authenticated = authenticated
 	result.Security = security
 	return result, err
+}
+
+// httpsQueryName returns the owner name of the HTTPS records for an origin. RFC
+// 9460 section 9.1 adds a prefix for each port other than 443. The result can
+// be longer than a DNS name may be.
+func httpsQueryName(origin Name, port uint16) Name {
+	if port == 0 || port == 443 {
+		return origin
+	}
+	prefix := [][]byte{[]byte("_" + strconv.Itoa(int(port))), []byte("_https")}
+	return Name{labels: append(prefix, origin.labels...)}
 }
 
 // discoveryContext limits the time of one discovery query over TCP, TLS, or

@@ -289,7 +289,9 @@ For direct HTTPS requests, the default mode starts normal address resolution and
 HTTPS/SVCB discovery together. A valid `h3` service candidate and cached
 `Alt-Svc` candidate can race TCP/TLS setup. The request is sent only once on
 the transport that wins. Fresh HTTPS/SVCB candidates take precedence over
-cached DNS candidates. Proxies and Unix-socket requests use TCP only.
+cached DNS candidates. Proxies and Unix-socket requests use TCP only. For a
+port other than 443, discovery queries the HTTPS records of
+`_PORT._https.HOST`.
 
 If HTTP/3 does not win, `fetch` negotiates HTTP/2 through ALPN and falls back
 to HTTP/1.1 when needed. Authenticated DNS discovery errors are not silently
@@ -324,7 +326,7 @@ selection. Explicit TLS 1.2 bounds are rejected. ECH is not available through
 proxies or cleartext HTTP/2. ECH uses Go's `crypto/tls`; auto mode uses
 ordinary TLS when discovery has no usable config and falls back to ordinary
 TLS after a verified rejection. WSS and `--inspect-tls`
-use the same host-scoped discovery and report whether ECH was accepted,
+use the same origin-scoped discovery and report whether ECH was accepted,
 rejected, or followed by fallback at `-v` and above. HTTP/3 inspection fails closed when a
 rejected handshake does not expose certificate state for verification, unless
 `--insecure` is explicit. At `-vvv`, fetch warns once when discovery
