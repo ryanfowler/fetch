@@ -610,50 +610,69 @@ const (
 // consume tokens. A block can hold declarations, as in a style rule or
 // @font-face, and nested rules, as in @media or CSS nesting. A nested rule's
 // selector ends with "{"; a declaration ends with ";" or "}". A selector can
-// also contain a colon, as in "a:hover {". Braces and semicolons inside
-// parentheses do not count. A custom property, such as "--x: {a:b};", can
-// hold braces in its value.
+// also contain a colon, as in "a:hover {". The arguments of a function can
+// hold any of these characters.
+//
+// The lookahead must stop no later than the method that formats the item.
+// Otherwise the next item scans the same tokens again, and the work grows with
+// the square of the input. An open "(" that is not part of a function thus
+// does not extend the lookahead.
 func (f *cssFormatter) classifyBlockItem() cssBlockItem {
 	lookahead := *f.tok
 	tok := f.current
-	declaration, custom := false, false
+	end := cssBlockJunk // the kind of an item that does not end with "{"
 	if tok.typ == cssTokenIdent {
-		custom = strings.HasPrefix(tok.value, "--")
+		custom := strings.HasPrefix(tok.value, "--")
 		tok = lookahead.next()
 		for tok.typ == cssTokenWhitespace || tok.typ == cssTokenComment {
 			tok = lookahead.next()
 		}
-		declaration = tok.typ == cssTokenDelim && tok.value == ":"
-	}
-	parens, braces := 0, 0
-	for {
-		switch {
-		case tok.typ == cssTokenEOF, tok.typ == cssTokenAtKeyword && parens == 0 && braces == 0:
-			// Neither a selector nor a value can contain an at-keyword.
-			if declaration {
+		if tok.typ == cssTokenDelim && tok.value == ":" {
+			if custom {
+				// The value of a custom property, such as "--x: {a:b};",
+				// can hold braces, so a "{" does not make it a rule.
 				return cssBlockDeclaration
 			}
-			return cssBlockJunk
-		case tok.typ == cssTokenFunction || (tok.typ == cssTokenDelim && tok.value == "("):
-			parens++
-		case tok.typ == cssTokenDelim && tok.value == ")":
-			parens = max(parens-1, 0)
-		case parens > 0:
-		case tok.typ == cssTokenDelim && tok.value == "{":
-			if !(declaration && custom) {
-				return cssBlockRule
-			}
-			braces++
-		case tok.typ == cssTokenDelim && tok.value == "}" && braces > 0:
-			braces--
-		case tok.typ == cssTokenDelim && (tok.value == ";" || tok.value == "}") && braces == 0:
-			if declaration {
-				return cssBlockDeclaration
-			}
-			return cssBlockJunk
+			end = cssBlockDeclaration
 		}
-		tok = lookahead.next()
 	}
+	var function cssFunctionDepth
+	for ; tok.typ != cssTokenEOF; tok = lookahead.next() {
+		if function.next(tok) {
+			continue
+		}
+		switch {
+		case tok.typ == cssTokenAtKeyword:
+			// Neither a selector nor a value can contain an at-keyword.
+			return end
+		case tok.typ == cssTokenDelim && tok.value == "{":
+			return cssBlockRule
+		case tok.typ == cssTokenDelim && (tok.value == ";" || tok.value == "}"):
+			return end
+		}
+	}
+	return end
+}
+
+// cssFunctionDepth counts the open parentheses of a function, such as
+// "calc(". It is zero outside of functions.
+type cssFunctionDepth int
+
+// next updates the depth for tok and reports whether tok belongs to a
+// function. A "(" outside of a function does not open one.
+func (d *cssFunctionDepth) next(tok cssToken) bool {
+	inside := *d > 0
+	switch {
+	case tok.typ == cssTokenFunction:
+		*d++
+		return true
+	case !inside || tok.typ != cssTokenDelim:
+	case tok.value == "(":
+		*d++
+	case tok.value == ")":
+		*d--
+	}
+	return inside
 }
 
 // formatBlockContents formats the items of a block up to its closing brace,
@@ -689,17 +708,21 @@ func (f *cssFormatter) formatBlockContents() {
 
 // formatJunk writes an item that is neither a declaration nor a rule, as in
 // malformed input, as written and ends it with ";". It stops at ";", which
-// it consumes, or before "}", an at-keyword, or the end of the input. An
-// empty item, such as a stray ";", writes nothing.
+// it consumes, or before "}", an at-keyword, or the end of the input. The
+// arguments of a function do not end the item. An empty item, such as a stray
+// ";", writes nothing.
 func (f *cssFormatter) formatJunk() {
 	wrote, needSpace := false, false
-	for f.current.typ != cssTokenEOF && f.current.typ != cssTokenAtKeyword {
-		if f.current.typ == cssTokenDelim && f.current.value == "}" {
-			break
-		}
-		if f.current.typ == cssTokenDelim && f.current.value == ";" {
-			f.advance()
-			break
+	var function cssFunctionDepth
+	for f.current.typ != cssTokenEOF {
+		if !function.next(f.current) {
+			if f.current.typ == cssTokenAtKeyword || (f.current.typ == cssTokenDelim && f.current.value == "}") {
+				break
+			}
+			if f.current.typ == cssTokenDelim && f.current.value == ";" {
+				f.advance()
+				break
+			}
 		}
 		if f.current.typ == cssTokenWhitespace || f.current.typ == cssTokenComment {
 			needSpace = wrote
