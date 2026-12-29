@@ -1281,7 +1281,13 @@ func (c *Client) NewRequest(ctx context.Context, cfg RequestConfig) (*http.Reque
 	req = req.WithContext(requestContext)
 
 	// Optionally request gzip, Brotli, or zstd encoding.
-	if !cfg.NoEncode && !acceptEncodingSet && mode != core.CompressionOff {
+	switch {
+	case cfg.NoEncode || acceptEncodingSet || mode == core.CompressionOff:
+	case mode == core.CompressionAuto && req.Header.Get("Range") != "":
+		// A range of an encoded representation is a fragment of the encoded
+		// bytes, which cannot be decoded. Ask for a range of the plain bytes.
+		req.Header.Set("Accept-Encoding", "identity")
+	default:
 		req.Header.Set("Accept-Encoding", compressionAcceptEncoding(mode))
 		policy.generated = true
 		requestContext = context.WithValue(requestContext, ctxEncodingPolicyKey, policy)
@@ -2289,7 +2295,7 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	// Decode only the encodings permitted by the request's compression mode.
 	// Keep this outside net/http's transport so all HTTP versions use the same
 	// streaming decoders and malformed encodings produce the same error.
-	if responseCanHaveBody(resp) {
+	if responseCanHaveBody(resp) && !isRequestedRange(resp) {
 		if policy, ok := responseEncodingPolicyFromRequest(req); ok {
 			if !policy.enabled {
 				return resp, nil
@@ -2319,6 +2325,12 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	}
 
 	return resp, nil
+}
+
+// isRequestedRange reports whether the response is the range that the request
+// asked for. Its encoded bytes are a fragment, so they have no valid decoding.
+func isRequestedRange(resp *http.Response) bool {
+	return resp.StatusCode == http.StatusPartialContent && resp.Request != nil && resp.Request.Header.Get("Range") != ""
 }
 
 // responseCanHaveBody reports whether HTTP semantics permit a response body.
