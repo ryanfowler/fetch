@@ -608,3 +608,34 @@ func TestProtocError(t *testing.T) {
 		t.Error("errors.Is(ProtocError, cause) = false, want true")
 	}
 }
+
+func TestCloseProtocOutputDrainsPipes(t *testing.T) {
+	stdoutReader, stdoutWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderrReader, stderrWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const message = "file.proto:1:1: syntax error"
+	if _, err := stderrWriter.WriteString(message); err != nil {
+		t.Fatal(err)
+	}
+	_ = stdoutWriter.Close()
+	_ = stderrWriter.Close()
+
+	stderr := core.NewBoundedBuffer(core.MaxProtocOutputBytes, "protoc error output")
+	stdoutDone, stderrDone := make(chan struct{}), make(chan struct{})
+	failures := make(chan protocOutputFailure, protocOutputFailureCapacity)
+	close(stdoutDone)
+	go func() {
+		// Start late, as a drain goroutine can on a busy machine.
+		time.Sleep(50 * time.Millisecond)
+		drainProtocOutput(stderrReader, stderr, "stderr", stderrDone, failures)
+	}()
+	closeProtocOutput(stdoutReader, stderrReader, stdoutDone, stderrDone)
+	if got := string(stderr.Bytes()); got != message {
+		t.Fatalf("stderr = %q, want %q", got, message)
+	}
+}

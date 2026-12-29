@@ -16,6 +16,7 @@ import (
 
 const (
 	protocWaitDelay              = 100 * time.Millisecond
+	protocDrainLimit             = time.Second
 	protocDescriptorPollInterval = 10 * time.Millisecond
 	protocOutputFailureCapacity  = 3
 )
@@ -248,7 +249,21 @@ func closeProtocPipes(stdoutReader, stdoutWriter, stderrReader, stderrWriter *os
 	_ = stderrWriter.Close()
 }
 
+// closeProtocOutput waits until the output of protoc is read, and then closes
+// the readers. Call it after protoc and its descendants stop, so that the
+// pipes reach EOF. The wait is bounded, because a descendant that escaped
+// termination can keep a pipe open.
 func closeProtocOutput(stdoutReader, stderrReader *os.File, stdoutDone, stderrDone <-chan struct{}) {
+	timer := time.NewTimer(protocDrainLimit)
+	defer timer.Stop()
+	for _, done := range []<-chan struct{}{stdoutDone, stderrDone} {
+		select {
+		case <-done:
+			continue
+		case <-timer.C:
+		}
+		break
+	}
 	_ = stdoutReader.Close()
 	_ = stderrReader.Close()
 	<-stdoutDone
