@@ -1,7 +1,10 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -327,4 +330,40 @@ func TestParseRetryDelay(t *testing.T) {
 			t.Error("expected error for non-numeric retry-delay value")
 		}
 	})
+}
+
+func TestParseKeyPEMBlocks(t *testing.T) {
+	block := func(typ string) string {
+		return "-----BEGIN " + typ + "-----\nAAAA\n-----END " + typ + "-----\n"
+	}
+	for _, test := range []struct {
+		name, data, wantErr string
+	}{
+		{"key", block("PRIVATE KEY"), ""},
+		{"openssl ecparam output", block("EC PARAMETERS") + block("EC PRIVATE KEY"), ""},
+		{"certificate and key", block("CERTIFICATE") + block("RSA PRIVATE KEY"), ""},
+		{"encrypted key", block("EC PARAMETERS") + block("ENCRYPTED PRIVATE KEY"), "encrypted private keys are not supported"},
+		{"legacy encrypted key", strings.Replace(block("EC PRIVATE KEY"), "AAAA", "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00\n\nAAAA", 1), "encrypted private keys are not supported"},
+		{"similar block type", block("PRIVATE KEY BAG") + block("PRIVATE KEY"), ""},
+		{"no key", block("EC PARAMETERS") + block("CERTIFICATE"), "expected PRIVATE KEY, got EC PARAMETERS"},
+		{"no PEM", "text", "no PEM data found"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "key.pem")
+			if err := os.WriteFile(path, []byte(test.data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var c Config
+			err := c.ParseKey(path)
+			if test.wantErr == "" {
+				if err != nil || string(c.KeyData) != test.data {
+					t.Fatalf("ParseKey() = %v, key data %q", err, c.KeyData)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("ParseKey() = %v, want %q", err, test.wantErr)
+			}
+		})
+	}
 }
