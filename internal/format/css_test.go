@@ -908,3 +908,23 @@ func TestFormatCSSEscapesInValues(t *testing.T) {
 		t.Fatalf("FormatCSS() = %q, want %q", got, want)
 	}
 }
+
+func TestFormatCSSKeepsSpaceBeforeParenthesis(t *testing.T) {
+	for input, want := range map[string]string{
+		"a{width:calc(100% - (2px + 3px))}":       "calc(100% - (2px + 3px))",
+		"a{width:calc((1px + 2px) * (3 - 1))}":    "calc((1px + 2px) * (3 - 1))",
+		"a{width:min(1px,calc(2px + (3px * 2)))}": "min(1px, calc(2px + (3px * 2)))",
+		"a{b:c (d)}":            "b: c (d)",
+		"a{b:x,(y)}":            "b: x, (y)",
+		"a{--x:(a)(b)}":         "--x: (a)(b);",
+		"a{b:calc((1px)(2px))}": "calc((1px)(2px))",
+	} {
+		p := core.TestPrinter(false)
+		if err := FormatCSS([]byte(input), p); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(p.Bytes()); !strings.Contains(got, want) {
+			t.Errorf("FormatCSS(%q) = %q, want it to contain %q", input, got, want)
+		}
+	}
+}
