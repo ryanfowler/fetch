@@ -200,29 +200,37 @@ func dryRunGRPCBody(ctx context.Context, source *body.Body) (*body.Body, error) 
 // Unknown-length sources are consumed once into a private temporary file. The
 // extra byte distinguishes an exact-limit body from an oversized one without
 // retaining the payload in memory, and the resulting file is replayable for
-// retries and authentication.
-func frameGRPCBody(ctx context.Context, source *body.Body) (*body.Body, error) {
+// retries, redirects, and authentication.
+//
+// The caller must call cleanup after the last use of the body. Closing the
+// body does not remove the file, because net/http closes the first stream
+// before it replays the body for a redirect.
+func frameGRPCBody(ctx context.Context, source *body.Body) (framed *body.Body, cleanup func(), err error) {
 	if source == nil || source.ContentLength() >= 0 {
 		length := int64(0)
 		if source != nil {
 			length = source.ContentLength()
 		}
-		return newFramedGRPCBody(source, length, nil)
+		framed, err = newFramedGRPCBody(source, length)
+		if err != nil {
+			return nil, nil, err
+		}
+		return framed, func() {}, nil
 	}
 
 	spooled, cleanup, err := spoolGRPCBody(ctx, source)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	framed, err := newFramedGRPCBody(spooled, spooled.ContentLength(), cleanup)
+	framed, err = newFramedGRPCBody(spooled, spooled.ContentLength())
 	if err != nil {
-		_ = cleanup()
-		return nil, err
+		cleanup()
+		return nil, nil, err
 	}
-	return framed, nil
+	return framed, cleanup, nil
 }
 
-func newFramedGRPCBody(source *body.Body, length int64, cleanup func() error) (*body.Body, error) {
+func newFramedGRPCBody(source *body.Body, length int64) (*body.Body, error) {
 	if length > fetchgrpc.MaxMessageSize {
 		return nil, core.LimitError{Subsystem: "gRPC request body", Limit: fetchgrpc.MaxMessageSize}
 	}
@@ -248,17 +256,10 @@ func newFramedGRPCBody(source *body.Body, length int64, cleanup func() error) (*
 		return newGRPCFramedReader(io.MultiReader(bytes.NewReader(header[:]), stream), stream), nil
 	}
 
-	framed := body.NewFactory(open, frameLength, fetchgrpc.ContentType, source == nil || source.Replayable())
-	if cleanup != nil {
-		// The framed reader owns the stream returned by source.Open. Keep the
-		// independent spool-file cleanup on the framed body so it survives
-		// replay streams and also runs when the body is closed before opening.
-		framed.SetCleanup(cleanup)
-	}
-	return framed, nil
+	return body.NewFactory(open, frameLength, fetchgrpc.ContentType, source == nil || source.Replayable()), nil
 }
 
-func spoolGRPCBody(ctx context.Context, source *body.Body) (*body.Body, func() error, error) {
+func spoolGRPCBody(ctx context.Context, source *body.Body) (*body.Body, func(), error) {
 	input, err := source.Open()
 	if err != nil {
 		return nil, nil, err
@@ -298,7 +299,7 @@ func spoolGRPCBody(ctx context.Context, source *body.Body) (*body.Body, func() e
 		remove()
 		return nil, nil, err
 	}
-	return spooled, func() error { return os.Remove(path) }, nil
+	return spooled, remove, nil
 }
 
 func newGRPCFramedReader(reader io.Reader, stream io.ReadCloser) io.ReadCloser {

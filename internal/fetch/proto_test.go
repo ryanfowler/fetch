@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -109,10 +110,11 @@ func TestConvertJSONToProtobufClosesBody(t *testing.T) {
 
 func TestFrameGRPCBodyClosesSource(t *testing.T) {
 	source := body.NewReader(strings.NewReader("hello"), int64(len("hello")), "")
-	framed, err := frameGRPCBody(context.Background(), source)
+	framed, cleanup, err := frameGRPCBody(context.Background(), source)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	defer cleanup()
 	stream, err := framed.Open()
 	if err != nil {
 		t.Fatalf("unexpected open error: %v", err)
@@ -127,10 +129,11 @@ func TestFrameGRPCBodyClosesSource(t *testing.T) {
 
 func TestFrameGRPCBodyDoesNotDoubleCloseSource(t *testing.T) {
 	input := &nonIdempotentCloser{Reader: strings.NewReader("hello")}
-	framed, err := frameGRPCBody(context.Background(), body.NewReader(input, int64(len("hello")), ""))
+	framed, cleanup, err := frameGRPCBody(context.Background(), body.NewReader(input, int64(len("hello")), ""))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	defer cleanup()
 
 	stream, err := framed.Open()
 	if err != nil {
@@ -157,10 +160,11 @@ func TestFrameGRPCBodyKnownLengthIsLazyAndReplayable(t *testing.T) {
 		return io.NopCloser(strings.NewReader("hello")), nil
 	}, 5, "", true)
 
-	framed, err := frameGRPCBody(context.Background(), source)
+	framed, cleanup, err := frameGRPCBody(context.Background(), source)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	defer cleanup()
 	if opened != 0 {
 		t.Fatalf("source opened during framing: %d opens", opened)
 	}
@@ -203,7 +207,7 @@ func TestFrameGRPCBodyRejectsKnownOversizeBeforeOpen(t *testing.T) {
 		return io.NopCloser(strings.NewReader("must not open")), nil
 	}, fetchgrpc.MaxMessageSize+1, "", true)
 
-	_, err := frameGRPCBody(context.Background(), source)
+	_, _, err := frameGRPCBody(context.Background(), source)
 	if !errors.Is(err, core.ErrLimitExceeded) {
 		t.Fatalf("frame error = %v, want a limit error", err)
 	}
@@ -216,7 +220,7 @@ func TestFrameGRPCBodySpoolsUnknownLengthWithBound(t *testing.T) {
 	input := &patternReader{remaining: fetchgrpc.MaxMessageSize + 1}
 	source := body.NewReader(input, -1, "")
 
-	_, err := frameGRPCBody(context.Background(), source)
+	_, _, err := frameGRPCBody(context.Background(), source)
 	if !errors.Is(err, core.ErrLimitExceeded) {
 		t.Fatalf("frame error = %v, want a limit error", err)
 	}
@@ -239,7 +243,7 @@ func TestFrameGRPCBodySpoolOversizeCallerCleanupDoesNotDoubleCloseSource(t *test
 	}
 	body.Attach(req, source)
 
-	if _, err := frameGRPCBody(context.Background(), source); !errors.Is(err, core.ErrLimitExceeded) {
+	if _, _, err := frameGRPCBody(context.Background(), source); !errors.Is(err, core.ErrLimitExceeded) {
 		t.Fatalf("frame error = %v, want a limit error", err)
 	}
 	if err := req.Body.Close(); err != nil {
@@ -252,10 +256,11 @@ func TestFrameGRPCBodySpoolOversizeCallerCleanupDoesNotDoubleCloseSource(t *test
 
 func TestFrameGRPCBodySupportsRetryReplayAfterSpooling(t *testing.T) {
 	source := body.NewReader(strings.NewReader("payload"), -1, "")
-	framed, err := frameGRPCBody(context.Background(), source)
+	framed, cleanup, err := frameGRPCBody(context.Background(), source)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	defer cleanup()
 	defer framed.Close()
 
 	req, err := http.NewRequest(http.MethodPost, "https://example.com", nil)
@@ -319,10 +324,11 @@ func TestFrameGRPCBodySupportsDigestReplayAfterSpooling(t *testing.T) {
 	}))
 	defer server.Close()
 
-	framed, err := frameGRPCBody(context.Background(), body.NewReader(strings.NewReader("payload"), -1, ""))
+	framed, cleanup, err := frameGRPCBody(context.Background(), body.NewReader(strings.NewReader("payload"), -1, ""))
 	if err != nil {
 		t.Fatalf("unexpected framing error: %v", err)
 	}
+	defer cleanup()
 	defer framed.Close()
 	req, err := http.NewRequest(http.MethodPost, server.URL, nil)
 	if err != nil {
@@ -361,6 +367,7 @@ func TestFrameGRPCBodySupportsDigestReplayAfterSpooling(t *testing.T) {
 	if err := framed.Close(); err != nil {
 		t.Fatalf("close framed body: %v", err)
 	}
+	cleanup()
 	after := grpcSpoolFileNames(t)
 	if len(after) != len(before) {
 		t.Fatalf("gRPC spool files after Digest exchange = %v, want unchanged from %v", after, before)
@@ -561,4 +568,44 @@ func readAllFrames(t *testing.T, r io.Reader) [][]byte {
 		frames = append(frames, frame)
 	}
 	return frames
+}
+
+func TestFetchReplaysSpooledGRPCBodyOnRedirect(t *testing.T) {
+	isolateTestTempDir(t)
+	bodies := make(chan []byte, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		switch r.URL.Path {
+		case "/a.B/C":
+			http.Redirect(w, r, "/a.B/D", http.StatusTemporaryRedirect)
+		case "/a.B/D":
+			bodies <- data
+			w.Header().Set("Content-Type", "application/grpc")
+			w.Header().Set("Grpc-Status", "0")
+		default:
+			http.NotFound(w, r) // The server does not support reflection.
+		}
+	}))
+	defer server.Close()
+	u, err := url.Parse(server.URL + "/a.B/C")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fetch(t.Context(), &Request{
+		Data:          io.MultiReader(strings.NewReader("payload")),
+		Discard:       true,
+		GRPC:          true,
+		HTTP:          core.HTTP1,
+		PrinterHandle: core.NewHandle(core.ColorOff),
+		URL:           u,
+		Verbosity:     core.VSilent,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := <-bodies, fetchgrpc.Frame([]byte("payload"), false); !bytes.Equal(got, want) {
+		t.Fatalf("redirected body = %x, want %x", got, want)
+	}
+	if files := grpcSpoolFileNames(t); len(files) != 0 {
+		t.Fatalf("spool files remain: %v", files)
+	}
 }

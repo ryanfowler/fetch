@@ -527,10 +527,11 @@ func TestRetryableRequestCleansGRPCSpoolAfterRetry(t *testing.T) {
 	}))
 	defer server.Close()
 
-	framed, err := frameGRPCBody(context.Background(), requestbody.NewReader(strings.NewReader("payload"), -1, ""))
+	framed, cleanup, err := frameGRPCBody(context.Background(), requestbody.NewReader(strings.NewReader("payload"), -1, ""))
 	if err != nil {
 		t.Fatalf("frameGRPCBody: %v", err)
 	}
+	defer cleanup()
 	req, err := http.NewRequest(http.MethodPost, server.URL, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -555,6 +556,7 @@ func TestRetryableRequestCleansGRPCSpoolAfterRetry(t *testing.T) {
 		t.Fatalf("requests = %d, want 2", requests)
 	}
 
+	cleanup()
 	after := grpcSpoolFileNames(t)
 	if len(after) != len(before) {
 		t.Fatalf("gRPC spool files after retry = %v, want unchanged from %v", after, before)

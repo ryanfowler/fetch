@@ -296,7 +296,9 @@ change, premature EOF, or special-file type is an error. A file that has content
 but reports a size of zero, as files in `/proc` do, is sent without a known
 length. Stdin is one-shot and
 cannot be replayed for a retry, Digest challenge, or redirect that needs the
-body again. Multipart uses a stable boundary and replays identical bytes.
+body again. A gRPC body for a unary or server-streaming method is an exception:
+`fetch` stores it to find its length, so it can be replayed. Multipart uses a
+stable boundary and replays identical bytes.
 Materialization for signing, protocol conversion, or composite curl data is
 capped at 16 MiB.
 

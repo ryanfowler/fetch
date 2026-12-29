@@ -402,10 +402,18 @@ func fetch(ctx context.Context, r *Request) (code int, err error) {
 				body.Attach(req, framed)
 			} else {
 				source, _ := body.SourceFromContext(req.Context())
-				framed, err := frameGRPCBody(ctx, source)
+				framed, cleanup, err := frameGRPCBody(ctx, source)
 				if err != nil {
 					return 0, err
 				}
+				defer func() {
+					// Windows cannot remove a file that is open.
+					if req.Body != nil {
+						_ = req.Body.Close()
+						req.Body = nil
+					}
+					cleanup()
+				}()
 				body.Attach(req, framed)
 			}
 		}
