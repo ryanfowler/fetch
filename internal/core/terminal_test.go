@@ -331,3 +331,19 @@ func TestWarningWriterHonorsSilentAndNormalizesLayout(t *testing.T) {
 		t.Fatalf("silent warning wrote %q", p.Bytes())
 	}
 }
+
+func TestTerminalSafeTextNormalizesCRLF(t *testing.T) {
+	for input, want := range map[string]string{
+		"a\r\nb\r\n": "a\nb\n",
+		"a\rb":       `a\x0db`,
+		"a\r\r\n":    `a\x0d` + "\n",
+		"a\r":        `a\x0d`,
+	} {
+		if got := TerminalSafeText(input); got != want {
+			t.Errorf("TerminalSafeText(%q) = %q, want %q", input, got, want)
+		}
+		if got := string(TerminalSafeBytes([]byte(input))); got != want {
+			t.Errorf("TerminalSafeBytes(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
