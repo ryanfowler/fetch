@@ -149,7 +149,7 @@ func (t markdownDefinitionTransformer) Transform(node *ast.Paragraph, reader tex
 	lines := node.Source()
 	parent := node.Parent()
 	end := t.partLines
-	for end < len(lines) && bytes.HasPrefix(bytes.TrimLeft(lines[0].Bytes(reader.Source()), " "), []byte("[")) {
+	for end < len(lines) && mayStartMarkdownDefinition(lines, reader) {
 		// The last definition of a part can continue after the part. All
 		// others are complete, because a definition follows them.
 		last := lastMarkdownDefinition(lines[:end], reader)
@@ -167,6 +167,14 @@ func (t markdownDefinitionTransformer) Transform(node *ast.Paragraph, reader tex
 	}
 	node.SetSource(lines)
 	parser.LinkReferenceParagraphTransformer.Transform(node, reader, pc)
+}
+
+// mayStartMarkdownDefinition reports whether goldmark would look for a definition
+// at the start of lines. It skips the same space as goldmark.
+func mayStartMarkdownDefinition(lines []text.Segment, reader text.Reader) bool {
+	block := text.NewBlockReader(reader.Source(), lines, reader.Decoder())
+	block.SkipSpaces()
+	return block.Peek() == '['
 }
 
 // lastMarkdownDefinition returns the index of the line that starts the last link

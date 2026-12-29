@@ -26,6 +26,7 @@ func FuzzMarkdownParserMatchesGoldmark(f *testing.F) {
 		"[a] [b] [c]\n\n[a]: /a\n'one\n[x]: y\ntwo\n'\n[b]: /b\n'three\n[c]: /c\n",
 		"[a] [b]\n\n[a]: /a\n[b]:\n/b\n(\n\n[c\nd]: /c\ntext\n[e]: /e\n",
 		"[a]\n\n[a]: /1\n[a]: /2 'x' y\n   [b]: /b\n    [c]: /c\n",
+		"[a] [b] [c]\n\n[a]: /a\n\t[b]: /b\n \t [c]: /c\n\ttext\n",
 	} {
 		f.Add(seed)
 	}

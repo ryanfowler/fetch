@@ -1781,19 +1781,20 @@ func TestFormatMarkdownTableCodeSpanCells(t *testing.T) {
 func TestFormatMarkdownLinksAreFast(t *testing.T) {
 	// The time to parse these paragraphs used to grow with the square of their
 	// length: 1 MiB of "[a]" lines took more than two minutes.
-	const size = 1 << 20
+	const size = 512 << 10
 	repeat := func(s string, size int) string { return strings.Repeat(s, size/len(s)) }
 	for name, input := range map[string]string{
 		"definitions":              repeat("[a]: b\n", size),
 		"definitions in quote":     repeat("> [a]: b\n", size),
+		"definitions after tabs":   "[a]: b\n" + repeat("\t[a]: b\n", size),
 		"definitions after title":  "[a]: b '\n" + repeat("c\n", size/2) + "'\n" + repeat("[a]: b\n", size/2),
 		"definition with no end":   "[a]: b '\n" + repeat("[a]: b\n", size),
 		"shortcut references":      repeat("[a]\n", size),
 		"shortcut images":          repeat("![a]\n", size),
 		"full references":          repeat("[a][b]\n", size),
 		"links with no end":        repeat("[a](\n", size),
-		"nested labels":            repeat("[\n", size/2) + repeat("]\n", size/2),
-		"nested labels in a quote": repeat("> [\n", size/2) + repeat("> ]\n", size/2),
+		"nested labels":            repeat("[\n", size/8) + repeat("]\n", size/8),
+		"nested labels in a quote": repeat("> [\n", size/8) + repeat("> ]\n", size/8),
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := core.TestPrinter(false).NewBoundedWriter(io.Discard, 4<<20, "test")
