@@ -12,22 +12,6 @@ import (
 	"github.com/ryanfowler/fetch/internal/resolver"
 )
 
-// dialAutomaticECHTCP replaces a speculative plain TCP connection with one
-// configured from the completed HTTPS/SVCB discovery. The speculative
-// connection is closed by the caller. This keeps address and ECH discovery
-// concurrent without allowing a plain connection to win ECH=on.
-func serviceAdvertisesTCP(candidate resolver.ServiceCandidate) bool {
-	if len(candidate.ALPN) == 0 {
-		return true
-	}
-	for _, alpn := range candidate.ALPN {
-		if string(alpn) == "h2" || string(alpn) == "http/1.1" {
-			return true
-		}
-	}
-	return false
-}
-
 func cloneServiceCandidates(values []resolver.ServiceCandidate) []resolver.ServiceCandidate {
 	out := make([]resolver.ServiceCandidate, len(values))
 	copy(out, values)
@@ -48,6 +32,10 @@ func cloneECHALPN(values [][]byte) [][]byte {
 	return out
 }
 
+// dialAutomaticECHTCP replaces a speculative plain TCP connection with one
+// configured from the completed HTTPS/SVCB discovery. The speculative
+// connection is closed by the caller. This keeps address and ECH discovery
+// concurrent without allowing a plain connection to win ECH=on.
 func (t *automaticHTTP3Transport) dialAutomaticECHTCP(ctx context.Context, origin *url.URL, tcpAddrs []net.IPAddr, tcpPort string, services []resolver.ServiceCandidate) (net.Conn, error) {
 	if len(services) == 0 {
 		return nil, errors.New("ECH is required but no usable ECH configuration was discovered")
