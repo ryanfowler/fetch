@@ -16,9 +16,17 @@ const websocketStdinBufferSize = 32 * 1024
 
 // connWriteError is a failed write to the connection. It is distinct from an
 // input error, because a connection that the peer closed also causes it.
-type connWriteError struct{ err error }
+type connWriteError struct {
+	err     error
+	initial bool // the write of the initial message failed
+}
 
-func (e *connWriteError) Error() string { return "write WebSocket message: " + e.err.Error() }
+func (e *connWriteError) Error() string {
+	if e.initial {
+		return "write initial WebSocket message: " + e.err.Error()
+	}
+	return "write WebSocket message: " + e.err.Error()
+}
 
 func (e *connWriteError) Unwrap() error { return e.err }
 

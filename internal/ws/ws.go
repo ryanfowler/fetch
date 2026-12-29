@@ -40,11 +40,14 @@ const peerCloseWait = time.Second
 
 // Run starts the bidirectional WebSocket message loop.
 //
-// When stdin is nil (no pipe, just -d), it sends any initial message, then
-// reads from the server until close or Ctrl+C.
+// It always reads while it sends, also during the initial message. Otherwise a
+// peer that replies before it has read a large message would block both sides.
 //
-// When stdin is provided (piped input), it sends messages concurrently while
-// reading responses. EOF performs a WebSocket close handshake instead of
+// When stdin is nil (no pipe, just -d), it sends any initial message and reads
+// from the server until close or Ctrl+C.
+//
+// When stdin is provided (piped input), it sends the messages from stdin after
+// the initial message. EOF performs a WebSocket close handshake instead of
 // cancelling the receive side, so delayed peer responses are not discarded.
 func Run(ctx context.Context, cfg Config) error {
 	if cfg.Conn == nil {
@@ -60,23 +63,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return runInteractive(ctx, cfg)
 	}
 
-	if err := sendInitialMessage(ctx, &cfg); err != nil {
-		return err
-	}
-
-	if cfg.Stdin == nil {
-		_, err := readLoop(ctx, cfg)
-		return err
-	}
 	return runBidirectional(ctx, cfg)
-}
-
-func sendInitialMessage(ctx context.Context, cfg *Config) error {
-	typ, data, ok, err := initialMessage(cfg)
-	if err != nil || !ok {
-		return err
-	}
-	return initialWriteError(cfg.Conn.Write(ctx, typ, data))
 }
 
 // initialMessage reads the initial message and selects its type. ok is
@@ -112,7 +99,7 @@ func initialWriteError(err error) error {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return nil
 	}
-	return fmt.Errorf("write initial WebSocket message: %w", err)
+	return &connWriteError{err: err, initial: true}
 }
 
 func initialMessageType(mode core.WSMessageMode, data []byte) (websocket.MessageType, error) {
@@ -137,11 +124,24 @@ func initialMessageType(mode core.WSMessageMode, data []byte) (websocket.Message
 // is allowed to coordinate with the reader; this lets the reader print data
 // that arrived just before the peer's close frame.
 func runBidirectional(ctx context.Context, cfg Config) error {
+	typ, initial, hasInitial, err := initialMessage(&cfg)
+	if err != nil {
+		return err
+	}
+
 	sessionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	writeDone := make(chan error, 1)
-	go func() { writeDone <- writeLoop(sessionCtx, cfg) }()
+	go func() {
+		if hasInitial {
+			if err := initialWriteError(cfg.Conn.Write(sessionCtx, typ, initial)); err != nil {
+				writeDone <- err
+				return
+			}
+		}
+		writeDone <- writeLoop(sessionCtx, cfg)
+	}()
 
 	// peerClosed is set before readDone receives the result.
 	var peerClosed bool
@@ -152,20 +152,26 @@ func runBidirectional(ctx context.Context, cfg Config) error {
 		readDone <- err
 	}()
 
+	writing := true
 	for {
 		select {
 		case <-ctx.Done():
-			stopAndJoinWriter(cfg, cancel, writeDone)
+			if writing {
+				stopAndJoinWriter(cfg, cancel, writeDone)
+			}
 			stopAndJoinReader(cfg, cancel, readDone)
 			return contextTerminationError(ctx)
 		case err := <-readDone:
-			stopAndJoinWriter(cfg, cancel, writeDone)
+			if writing {
+				stopAndJoinWriter(cfg, cancel, writeDone)
+			}
 			if ctx.Err() != nil {
 				return contextTerminationError(ctx)
 			}
 			return err
 
 		case err := <-writeDone:
+			writing = false
 			if err != nil {
 				closeInput(cfg.Stdin)
 				if _, ok := errors.AsType[*connWriteError](err); ok {
@@ -192,6 +198,11 @@ func runBidirectional(ctx context.Context, cfg Config) error {
 					return contextTerminationError(ctx)
 				}
 				return err
+			}
+
+			if cfg.Stdin == nil {
+				// There is no local EOF. The peer ends the session.
+				continue
 			}
 
 			// Drain messages sent before EOF before starting the close

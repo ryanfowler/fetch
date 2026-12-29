@@ -54,11 +54,8 @@ func runInteractive(ctx context.Context, cfg Config) error {
 	if rows < minRows {
 		// Terminal too small; fall back to read-only.
 		t.restore()
-		if err := sendInitialMessage(ctx, &cfg); err != nil {
-			return err
-		}
-		_, err := readLoop(ctx, cfg)
-		return err
+		cfg.Stdin = nil
+		return runBidirectional(ctx, cfg)
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -163,7 +160,11 @@ func runInteractive(ctx context.Context, cfg Config) error {
 	var inputSource <-chan []byte = inputCh
 	var inputError <-chan error = inputErr
 	var closeDone <-chan error
+	showWhileSending := false
 	for {
+		if !im.sending {
+			showWhileSending = false
+		}
 		if !im.sending && closeDone == nil {
 			if len(im.queued) > 0 {
 				// Show the messages that arrived during the last write.
@@ -181,13 +182,18 @@ func runInteractive(ctx context.Context, cfg Config) error {
 		}
 
 		// Do not show received messages while a write runs. A reply must
-		// not appear above the message that caused it. The queue applies
-		// backpressure meanwhile.
+		// not appear above the message that caused it. But when the queue is
+		// full, show them until the write ends. A peer that waits for its
+		// replies to be read could otherwise block the write forever.
 		received := msgQueue.C()
-		if im.sending {
+		var full <-chan struct{}
+		if im.sending && !showWhileSending {
 			received = nil
+			full = msgQueue.Full()
 		}
 		select {
+		case <-full:
+			showWhileSending = true
 		case err := <-inputError:
 			inputError = nil
 			im.teardownScreen()
