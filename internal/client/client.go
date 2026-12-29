@@ -1169,9 +1169,10 @@ func (c *Client) NewRequest(ctx context.Context, cfg RequestConfig) (*http.Reque
 	// Set any provided headers. Clear each defaulted name only before its first
 	// explicit value, then append so repeated headers remain distinct.
 	seenHeaders := make(map[string]struct{}, len(cfg.Headers))
-	acceptEncodingSet := slices.ContainsFunc(cfg.RemoveHeaders, func(name string) bool {
-		return strings.EqualFold(name, "Accept-Encoding")
-	})
+	removed := func(header string) bool {
+		return slices.ContainsFunc(cfg.RemoveHeaders, func(name string) bool { return strings.EqualFold(name, header) })
+	}
+	acceptEncodingSet := removed("Accept-Encoding")
 	var contentLengths []int64
 	var transferEncodings []string
 	transferEncodingSet := false
@@ -1283,7 +1284,7 @@ func (c *Client) NewRequest(ctx context.Context, cfg RequestConfig) (*http.Reque
 	// Optionally request gzip, Brotli, or zstd encoding.
 	switch {
 	case cfg.NoEncode || acceptEncodingSet || mode == core.CompressionOff:
-	case mode == core.CompressionAuto && req.Header.Get("Range") != "":
+	case mode == core.CompressionAuto && req.Header.Get("Range") != "" && !removed("Range"):
 		// A range of an encoded representation is a fragment of the encoded
 		// bytes, which cannot be decoded. Ask for a range of the plain bytes.
 		req.Header.Set("Accept-Encoding", "identity")

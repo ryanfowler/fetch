@@ -24,11 +24,14 @@ func TestRangeOfCompressibleResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		accept = r.Header.Get("Accept-Encoding")
 		content := plain
-		if strings.Contains(accept, "gzip") {
+		if strings.Contains(accept, "gzip") || r.URL.Path == "/always-gzip" {
 			content = encoded
 			w.Header().Set("Content-Encoding", "gzip")
 		}
-		if r.URL.Path == "/ignore-range" {
+		if r.URL.Path == "/always-206" {
+			w.WriteHeader(http.StatusPartialContent)
+		}
+		if r.URL.Path == "/ignore-range" || r.URL.Path == "/always-206" {
 			_, _ = w.Write(content)
 			return
 		}
@@ -50,6 +53,9 @@ func TestRangeOfCompressibleResponse(t *testing.T) {
 		{name: "explicit mode", config: RequestConfig{Range: []string{"10-19"}, Compression: core.CompressionGzip}, accept: "gzip", want: encoded[10:20]},
 		{name: "explicit header", config: RequestConfig{Range: []string{"0-9"}, Headers: []core.KeyVal[string]{{Key: "Accept-Encoding", Val: "gzip"}}}, accept: "gzip", want: encoded[:10]},
 		{name: "ignored range", path: "/ignore-range", config: RequestConfig{Range: []string{"0-9"}, Compression: core.CompressionGzip}, accept: "gzip", want: plain},
+		{name: "ignored encoding", path: "/always-gzip", config: RequestConfig{Range: []string{"10-19"}}, accept: "identity", want: encoded[10:20]},
+		{name: "partial response without a range", path: "/always-206", config: RequestConfig{Compression: core.CompressionGzip}, accept: "gzip", want: plain},
+		{name: "removed range", config: RequestConfig{Range: []string{"10-19"}, RemoveHeaders: []string{"range"}, Compression: core.CompressionAuto}, accept: "gzip, br, zstd", want: plain},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			c := NewClient(ClientConfig{HTTP: core.HTTP1})
@@ -59,8 +65,8 @@ func TestRangeOfCompressibleResponse(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if AutomaticCompressionEnabled(req) {
-				t.Error("a range request negotiates compression automatically")
+			if got, want := AutomaticCompressionEnabled(req), test.accept == "gzip, br, zstd"; got != want {
+				t.Errorf("AutomaticCompressionEnabled() = %v, want %v", got, want)
 			}
 			resp, err := c.Do(req)
 			if err != nil {
