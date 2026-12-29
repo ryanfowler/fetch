@@ -861,25 +861,40 @@ func (c *Config) ParseKey(value string) error {
 		return err
 	}
 
-	// Verify there's a private key in the file.
-	block, _ := pem.Decode(data)
-	if block == nil {
-		return invalidClientKeyError{path: value, err: errors.New("no PEM data found")}
-	}
-
-	// Check for encrypted private keys.
-	if strings.Contains(block.Type, "ENCRYPTED") {
-		return invalidClientKeyError{path: value, err: errors.New("encrypted private keys are not supported")}
-	}
-
-	// Verify it looks like a key block.
-	if !strings.Contains(block.Type, "PRIVATE KEY") {
-		return invalidClientKeyError{path: value, err: fmt.Errorf("expected PRIVATE KEY, got %s", block.Type)}
+	if err := validatePrivateKeyPEM(data); err != nil {
+		return invalidClientKeyError{path: value, err: err}
 	}
 
 	c.KeyData = data
 	c.KeyPath = value
 	return nil
+}
+
+// validatePrivateKeyPEM verifies that the first private key in data is not
+// encrypted. As tls.X509KeyPair does, it skips other blocks, such as the
+// EC PARAMETERS block that "openssl ecparam -genkey" writes before the key.
+func validatePrivateKeyPEM(data []byte) error {
+	var firstType string
+	for {
+		block, rest := pem.Decode(data)
+		if block == nil {
+			break
+		}
+		if block.Type == "PRIVATE KEY" || strings.HasSuffix(block.Type, " PRIVATE KEY") {
+			if strings.Contains(block.Type, "ENCRYPTED") || strings.Contains(block.Headers["Proc-Type"], "ENCRYPTED") {
+				return errors.New("encrypted private keys are not supported")
+			}
+			return nil
+		}
+		if firstType == "" {
+			firstType = block.Type
+		}
+		data = rest
+	}
+	if firstType == "" {
+		return errors.New("no PEM data found")
+	}
+	return fmt.Errorf("expected PRIVATE KEY, got %s", firstType)
 }
 
 func (c *Config) ParseNoEncode(value string) error {
