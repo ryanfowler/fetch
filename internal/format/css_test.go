@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -903,6 +904,59 @@ func TestFormatCSSEscapesInValues(t *testing.T) {
 	p := core.TestPrinter(false)
 	if err := FormatCSS([]byte(input), p); err != nil {
 		t.Fatal(err)
+	}
+	if got := string(p.Bytes()); got != want {
+		t.Fatalf("FormatCSS() = %q, want %q", got, want)
+	}
+}
+
+// TestFormatCSSLookaheadIsLinear formats blocks of malformed items. Each item
+// used to scan the rest of the input, so 32 KiB took many seconds.
+func TestFormatCSSLookaheadIsLinear(t *testing.T) {
+	const size = 32 << 10
+	for name, input := range map[string]string{
+		"junk paren":                 "a{" + repeatTo("(;", size),
+		"value paren":                "a{" + repeatTo("a:(;", size),
+		"closed parens":              "a{" + repeatTo("(;", size/2) + strings.Repeat(")", size/2),
+		"rule after parens":          "a{" + repeatTo("(;", size/2) + strings.Repeat(")", size/2) + "{",
+		"brace in paren":             "a{" + repeatTo("a:(}a{", size),
+		"junk function":              "a{" + repeatTo("1 f(;", size),
+		"closed functions":           "a{" + repeatTo("1 f(;", size/2) + strings.Repeat(")", size/2),
+		"at-keyword in function":     "a{" + repeatTo("1 f(@x;", size),
+		"at-keyword in paren":        "a{" + repeatTo("(@x;", size),
+		"custom property in paren":   repeatTo("a{--a:(}", size),
+		"custom property at-keyword": "a{" + repeatTo("--a:)(@x{}", size),
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			if err := FormatCSS([]byte(input), core.TestPrinter(false)); err != nil {
+				t.Fatalf("FormatCSS() error = %v", err)
+			}
+			if elapsed := time.Since(start); elapsed > 2*time.Second {
+				t.Fatalf("FormatCSS() took %v", elapsed)
+			}
+		})
+	}
+}
+
+func repeatTo(s string, size int) string {
+	return strings.Repeat(s, size/len(s))
+}
+
+func TestFormatCSSSemicolonInParentheses(t *testing.T) {
+	const want = `a {
+  background: url(data:image/png;base64,AA==);
+  mask: url("data:image/svg+xml;utf8,{};") no-repeat;
+  width: if(style(--x: 1): 1px; else: 2px);
+  --x: {a: b; c: d};
+  b:is(.c, .d) {
+    color: red;
+  }
+}
+`
+	p := core.TestPrinter(false)
+	if err := FormatCSS([]byte(want), p); err != nil {
+		t.Fatalf("FormatCSS() error = %v", err)
 	}
 	if got := string(p.Bytes()); got != want {
 		t.Fatalf("FormatCSS() = %q, want %q", got, want)
