@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -424,28 +423,40 @@ func newUDPTestServer(t *testing.T) *udpTestServer {
 	return &udpTestServer{udp: conn}
 }
 
-// newUDPAndTCPTestServer reserves the TCP port before binding UDP. A UDP and
-// TCP listener must share a port for fallback tests, but independently asking
-// the kernel for port zero can race with TCP listeners in other test packages.
-// Retry if a concurrent UDP listener takes the selected port.
+// newUDPAndTCPTestServer returns UDP and TCP listeners that share a port, which
+// the fallback tests need. The kernel selects a port for one protocol only, and
+// the other protocol can refuse it: another test can use the port, or Windows
+// can reserve it. Windows reserves blocks of ports for each protocol, so the
+// protocol that selects the port changes with each attempt.
 func newUDPAndTCPTestServer(t *testing.T) (*udpTestServer, *net.TCPListener) {
 	t.Helper()
-	for range 100 {
-		tcp, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.ParseIP("127.0.0.1")})
-		if err != nil {
-			t.Fatal(err)
+	var err error
+	for attempt := range 100 {
+		addr := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
+		var udp *net.UDPConn
+		var tcp *net.TCPListener
+		if attempt%2 == 0 {
+			if tcp, err = net.ListenTCP("tcp4", &addr); err != nil {
+				continue
+			}
+			addr.Port = tcp.Addr().(*net.TCPAddr).Port
+			if udp, err = net.ListenUDP("udp4", (*net.UDPAddr)(&addr)); err != nil {
+				_ = tcp.Close()
+				continue
+			}
+		} else {
+			if udp, err = net.ListenUDP("udp4", (*net.UDPAddr)(&addr)); err != nil {
+				continue
+			}
+			addr.Port = udp.LocalAddr().(*net.UDPAddr).Port
+			if tcp, err = net.ListenTCP("tcp4", &addr); err != nil {
+				_ = udp.Close()
+				continue
+			}
 		}
-		port := tcp.Addr().(*net.TCPAddr).Port
-		udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port})
-		if err == nil {
-			return &udpTestServer{udp: udp}, tcp
-		}
-		_ = tcp.Close()
-		if !errors.Is(err, syscall.EADDRINUSE) {
-			t.Fatal(err)
-		}
+		return &udpTestServer{udp: udp}, tcp
 	}
-	t.Fatal("could not reserve matching UDP and TCP test listeners")
+	t.Fatalf("could not listen on matching UDP and TCP ports: %v", err)
 	return nil, nil
 }
 

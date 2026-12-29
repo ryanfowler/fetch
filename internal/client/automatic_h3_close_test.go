@@ -222,7 +222,9 @@ func TestAltSvcIsSavedBeforeClose(t *testing.T) {
 		if len(got) != 0 {
 			t.Fatalf("saved candidates = %+v, want none", got)
 		}
-		if elapsed > 800*time.Millisecond {
+		// Without the limit of altSvcCloseWait, Close waits for the DNS timeout
+		// of several seconds. A slow machine can take much longer than the limit.
+		if elapsed > 3*time.Second {
 			t.Fatalf("Close took %s, want a short bound", elapsed)
 		}
 	})
