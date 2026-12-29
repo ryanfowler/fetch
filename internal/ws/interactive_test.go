@@ -69,3 +69,31 @@ func TestInteractiveMessageRowCount(t *testing.T) {
 		t.Fatalf("messageRowCount() = %d, want %d", got, want)
 	}
 }
+
+func TestInteractiveHistoryBoundsEmptyMessages(t *testing.T) {
+	im := &interactiveMode{}
+	const limit = maxHistoryBytes / historyEntryBytes
+	for range limit + 1000 {
+		im.retainMessageLocked(messageEntry{arrow: "<"})
+	}
+	if len(im.messages) != limit || im.historyBytes != maxHistoryBytes {
+		t.Fatalf("history = %d entries, %d bytes, want %d entries, %d bytes", len(im.messages), im.historyBytes, limit, maxHistoryBytes)
+	}
+}
+
+func TestInteractiveHistoryReleasesRemovedMessages(t *testing.T) {
+	im := &interactiveMode{messages: make([]messageEntry, 0, 4)}
+	history := im.messages[:1]
+	im.retainMessageLocked(messageEntry{arrow: "<", data: []byte("first")})
+	im.retainMessageLocked(messageEntry{arrow: "<", data: make([]byte, maxHistoryBytes-historyEntryBytes)})
+	if len(im.messages) != 1 || im.historyBytes != maxHistoryBytes {
+		t.Fatalf("history = %d entries, %d bytes, want one entry of %d bytes", len(im.messages), im.historyBytes, maxHistoryBytes)
+	}
+	if history[0].data != nil {
+		t.Fatal("the history still refers to the data of a removed message")
+	}
+	im.retainMessageLocked(messageEntry{arrow: "<", data: make([]byte, maxHistoryBytes-historyEntryBytes+1)})
+	if len(im.messages) != 1 {
+		t.Fatal("a message above the limit replaced the history")
+	}
+}

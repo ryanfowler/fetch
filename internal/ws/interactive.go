@@ -26,8 +26,9 @@ const (
 	stdinChanBuf = 64
 	// History is a redraw aid, not a transcript store. Keep it byte bounded
 	// so a peer cannot make an interactive session retain many large frames.
-	maxHistoryBytes = 1 << 20
-	maxPendingInput = 4 * readBufSize
+	maxHistoryBytes   = 1 << 20
+	historyEntryBytes = 64
+	maxPendingInput   = 4 * readBufSize
 	// Messages wait here while another message is sent. The overhead bounds
 	// the number of empty messages.
 	maxQueuedSendBytes     = core.MaxWebSocketInteractiveEntry
@@ -593,27 +594,24 @@ func (im *interactiveMode) renderBinaryIndicatorWithArrow(arrow string, n int) {
 }
 
 func (im *interactiveMode) retainMessageLocked(msg messageEntry) {
-	entryBytes := int64(len(msg.data))
+	entryBytes := msg.historySize()
 	if entryBytes > maxHistoryBytes {
 		return
 	}
-	if msg.binary {
-		// Keep a bounded accounting unit for binary indicators.
-		entryBytes = 32
-	} else {
-		msg.data = append([]byte(nil), msg.data...)
-	}
+	msg.data = append([]byte(nil), msg.data...)
 	im.messages = append(im.messages, msg)
 	im.historyBytes += entryBytes
 	for im.historyBytes > maxHistoryBytes && len(im.messages) > 0 {
-		old := im.messages[0]
+		im.historyBytes -= im.messages[0].historySize()
+		im.messages[0] = messageEntry{} // Release the data.
 		im.messages = im.messages[1:]
-		if old.binary {
-			im.historyBytes -= 32
-		} else {
-			im.historyBytes -= int64(len(old.data))
-		}
 	}
+}
+
+// historySize is the size that an entry counts against maxHistoryBytes. The
+// overhead bounds the number of empty messages and binary indicators.
+func (msg messageEntry) historySize() int64 {
+	return historyEntryBytes + int64(len(msg.data))
 }
 
 func (im *interactiveMode) writeMessageLocked(arrow string, data []byte) {
