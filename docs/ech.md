@@ -12,6 +12,12 @@ Control it with `--ech off|auto|on`.
 - `on` requires a usable advertised configuration and an accepted ECH
   handshake. It fails on missing configuration, discovery failure, or rejection.
 
+With `auto` and `on`, `fetch` does not start a TLS handshake before discovery
+finishes. The network therefore does not see the origin name in a handshake that
+ECH could protect. If only HTTP/3 services advertise a configuration, ECH cannot
+protect a TCP connection. `auto` can then use ordinary TLS over TCP, which shows
+the origin name. Use `on` to prevent this.
+
 ECH requires TLS 1.3. Explicit TLS 1.2 bounds are rejected. `--ech on` cannot
 be combined with forced HTTP/3 because acceptance must be verified over the
 TCP TLS path. ECH is not used through proxies or cleartext HTTP/2. A request or

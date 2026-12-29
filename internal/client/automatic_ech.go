@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"net"
 	"net/url"
 	"strconv"
@@ -12,10 +11,6 @@ import (
 	"github.com/ryanfowler/fetch/internal/resolver"
 )
 
-// dialAutomaticECHTCP replaces a speculative plain TCP connection with one
-// configured from the completed HTTPS/SVCB discovery. The speculative
-// connection is closed by the caller. This keeps address and ECH discovery
-// concurrent without allowing a plain connection to win ECH=on.
 func serviceAdvertisesTCP(candidate resolver.ServiceCandidate) bool {
 	if len(candidate.ALPN) == 0 {
 		return true
@@ -48,14 +43,14 @@ func cloneECHALPN(values [][]byte) [][]byte {
 	return out
 }
 
-func (t *automaticHTTP3Transport) dialAutomaticECHTCP(ctx context.Context, origin *url.URL, tcpAddrs []net.IPAddr, tcpPort string, services []resolver.ServiceCandidate) (net.Conn, error) {
-	if len(services) == 0 {
-		return nil, errors.New("ECH is required but no usable ECH configuration was discovered")
-	}
+// dialAutomaticECHTCP opens a TCP connection to the first of services, which
+// must not be empty, and uses its ECH configuration. tcpAddrs and tcpPort
+// apply if the service has no address or port.
+func (t *automaticHTTP3Transport) dialAutomaticECHTCP(ctx context.Context, origin *url.URL, tcpAddrs []net.IPAddr, tcpPort string, services []resolver.ServiceCandidate) (DialResult, error) {
 	service := services[0]
 	configList, err := resolver.SupportedECHConfigList(service.ECH)
 	if err != nil {
-		return nil, err
+		return DialResult{}, err
 	}
 	cfg := t.tlsConfig.Clone()
 	cfg.MinVersion = tls.VersionTLS13
@@ -76,7 +71,7 @@ func (t *automaticHTTP3Transport) dialAutomaticECHTCP(ctx context.Context, origi
 	if service.TargetName.String() != "" && service.TargetName.String() != "." {
 		host = service.TargetName.String()
 	}
-	got, err := DialResolverWithECH(ctx, t.dialer, DialRequest{
+	return DialResolverWithECH(ctx, t.dialer, DialRequest{
 		Network:    "tcp",
 		Host:       host,
 		Port:       port,
@@ -85,8 +80,4 @@ func (t *automaticHTTP3Transport) dialAutomaticECHTCP(ctx context.Context, origi
 		Resolver:   t.resolver,
 		Candidates: addresses,
 	}, cfg, t.ech)
-	if err != nil {
-		return nil, err
-	}
-	return got.Conn, nil
 }

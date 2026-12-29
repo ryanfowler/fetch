@@ -20,13 +20,14 @@ import (
 	"github.com/ryanfowler/fetch/internal/resolver"
 )
 
-// automaticH3DNS answers A queries with 127.0.0.1 and other queries without
-// records. It waits for delay before an answer, and drops queries for names
-// in silent.
+// automaticH3DNS answers A queries with 127.0.0.1, HTTPS queries with the
+// record data in https, and other queries without records. It waits for delay
+// before an answer, and drops queries for names in silent.
 type automaticH3DNS struct {
 	delay      time.Duration
 	httpsDelay time.Duration
 	httpsRCode byte
+	https      [][]byte
 	silent     string
 }
 
@@ -53,17 +54,19 @@ func (d automaticH3DNS) start(t *testing.T) *resolver.Endpoint {
 				continue
 			}
 			question := query[12 : end+5]
-			delay, rcode, answers := d.delay, byte(0), byte(0)
+			delay, rcode, answers := d.delay, byte(0), [][]byte(nil)
 			qtype := binary.BigEndian.Uint16(query[end+1:])
 			switch qtype {
 			case 1: // A
-				answers = 1
+				answers = [][]byte{{127, 0, 0, 1}}
 			case 65: // HTTPS
-				delay, rcode = d.httpsDelay, d.httpsRCode
+				delay, rcode, answers = d.httpsDelay, d.httpsRCode, d.https
 			}
-			response := append([]byte{query[0], query[1], 0x81, 0x80 | rcode, 0, 1, 0, answers, 0, 0, 0, 0}, question...)
-			if answers > 0 {
-				response = append(response, 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 127, 0, 0, 1)
+			response := append([]byte{query[0], query[1], 0x81, 0x80 | rcode, 0, 1, 0, byte(len(answers)), 0, 0, 0, 0}, question...)
+			for _, data := range answers {
+				response = appendUint16(append(response, 0xc0, 12), qtype)
+				response = appendUint16(append(response, 0, 1, 0, 0, 0, 60), uint16(len(data)))
+				response = append(response, data...)
 			}
 			time.AfterFunc(delay, func() { _, _ = conn.WriteTo(response, addr) })
 		}
