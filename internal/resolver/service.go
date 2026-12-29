@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const maxHTTPSAliasDepth = 8
@@ -69,17 +70,18 @@ func DiscoveryFailure(err error) DiscoveryFailureKind {
 	return DiscoveryFailureUnknown
 }
 
-// MayDowngrade reports whether ordinary ALPN negotiation is allowed after an
-// HTTPS discovery failure. Authenticated NODATA and NXDOMAIN are normal DNS
-// outcomes; authenticated transport, parsing, and server failures are not.
+// IsAuthenticatedDiscoveryFailure reports whether a verified resolver failed
+// without a DNS answer.
 func IsAuthenticatedDiscoveryFailure(err error) bool {
 	return DiscoveryFailure(err) == DiscoveryFailureAuthenticated
 }
 
+// MayDowngrade reports whether ordinary ALPN negotiation is allowed after an
+// HTTPS discovery failure. Authenticated NODATA and NXDOMAIN are normal DNS
+// outcomes; authenticated transport, parsing, and server failures are not. The
+// end of the caller's context has no failure kind, so it is never a reason to
+// downgrade.
 func MayDowngrade(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
 	switch DiscoveryFailure(err) {
 	case DiscoveryFailureNODATA, DiscoveryFailureNXDOMAIN, DiscoveryFailureUnauthenticated:
 		return true
@@ -164,15 +166,12 @@ func ResolveHTTPS(ctx context.Context, host string, records HTTPSRecordLookup, a
 		}
 		answer, err := records(ctx, current.String())
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return result, err
-			}
-			classified := classifyDiscoveryError(err, options.Authenticated)
+			classified := classifyDiscoveryError(ctx, err, options.Authenticated)
 			if !current.Equal(origin) && addresses != nil && MayDowngrade(classified) {
 				fallback, fallbackErr := resolveServiceAddresses(ctx, current.String(), nil, addresses)
 				if fallbackErr == nil {
 					result.FallbackAddresses = fallback
-				} else if errors.Is(fallbackErr, context.Canceled) || errors.Is(fallbackErr, context.DeadlineExceeded) {
+				} else if endedByCaller(ctx, fallbackErr) {
 					return result, fallbackErr
 				}
 			}
@@ -180,7 +179,7 @@ func ResolveHTTPS(ctx context.Context, host string, records HTTPSRecordLookup, a
 		}
 		bindings, err := ParseSVCBRRSet(answer)
 		if err != nil {
-			return result, classifyDiscoveryError(err, options.Authenticated)
+			return result, classifyDiscoveryError(ctx, err, options.Authenticated)
 		}
 
 		aliases := make([]SVCBRecord, 0, len(bindings))
@@ -229,7 +228,7 @@ func ResolveHTTPS(ctx context.Context, host string, records HTTPSRecordLookup, a
 			if !current.Equal(origin) && addresses != nil {
 				fallback, fallbackErr := resolveServiceAddresses(ctx, current.String(), nil, addresses)
 				if fallbackErr != nil {
-					return result, classifyDiscoveryError(fallbackErr, options.Authenticated)
+					return result, classifyDiscoveryError(ctx, fallbackErr, options.Authenticated)
 				}
 				result.FallbackAddresses = fallback
 			}
@@ -260,7 +259,7 @@ func ResolveHTTPS(ctx context.Context, host string, records HTTPSRecordLookup, a
 					// connection. Malformed framing cannot reach this point because
 					// ParseSVCBRRSet rejects the complete RRset atomically.
 					if !strings.Contains(filterErr.Error(), "no supported ECH configuration") {
-						return result, classifyDiscoveryError(filterErr, options.Authenticated)
+						return result, classifyDiscoveryError(ctx, filterErr, options.Authenticated)
 					}
 				} else {
 					echConfig = filtered
@@ -285,8 +284,8 @@ func ResolveHTTPS(ctx context.Context, host string, records HTTPSRecordLookup, a
 			if addresses != nil {
 				resolved, resolveErr := resolveServiceAddresses(ctx, candidate.TargetName.String(), candidate.Hints, addresses)
 				if resolveErr != nil {
-					classified := classifyDiscoveryError(resolveErr, options.Authenticated)
-					if errors.Is(resolveErr, context.Canceled) || errors.Is(resolveErr, context.DeadlineExceeded) || len(candidate.Addresses) == 0 || !MayDowngrade(classified) {
+					classified := classifyDiscoveryError(ctx, resolveErr, options.Authenticated)
+					if len(candidate.Addresses) == 0 || !MayDowngrade(classified) {
 						return result, classified
 					}
 				} else {
@@ -354,13 +353,33 @@ func resolveServiceAddresses(ctx context.Context, target string, hints []net.IPA
 	}
 }
 
-func classifyDiscoveryError(err error, authenticated bool) error {
+// endedByCaller reports whether err is the end of the caller's context. A
+// transport can also stop at a limit of its own, with the same error value. That
+// is an ordinary transport failure.
+func endedByCaller(ctx context.Context, err error) bool {
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if ctx.Err() != nil {
+		return true
+	}
+	// A transport can notice the deadline before the context does.
+	deadline, ok := ctx.Deadline()
+	return ok && !time.Now().Before(deadline)
+}
+
+// classifyDiscoveryError adds the failure kind to err. ctx is the context of the
+// caller, without the limit of one query.
+func classifyDiscoveryError(ctx context.Context, err error, authenticated bool) error {
 	if err == nil {
 		return nil
 	}
 	var existing *DiscoveryError
 	if errors.As(err, &existing) {
 		return err
+	}
+	if endedByCaller(ctx, err) {
+		return &DiscoveryError{Kind: DiscoveryFailureUnknown, Err: err}
 	}
 	// Classify by error type only, never by message text. The text can
 	// contain attacker-influenced values, such as a queried name, or the
@@ -447,16 +466,16 @@ func (r *Resolver) DiscoverService(ctx context.Context, host string, typ uint16,
 			values, err = r.LookupSVCBRecords(ctx, name)
 		}
 		if err != nil {
-			return nil, classifyDiscoveryError(err, authenticated)
+			return nil, classifyDiscoveryError(ctx, err, authenticated)
 		}
 		return values, nil
 	}
 	addressLookup := func(ctx context.Context, name string) ([]net.IPAddr, error) {
-		ctx, cancel := r.discoveryContext(ctx)
+		queryCtx, cancel := r.discoveryContext(ctx)
 		defer cancel()
-		values, err := r.LookupIPAddr(ctx, name)
+		values, err := r.LookupIPAddr(queryCtx, name)
 		if err != nil {
-			return nil, classifyDiscoveryError(err, authenticated)
+			return nil, classifyDiscoveryError(ctx, err, authenticated)
 		}
 		return values, nil
 	}
