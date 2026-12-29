@@ -132,18 +132,23 @@ func runStream(ctx context.Context, cfg Config) error {
 		_ = cfg.Session.Close()
 		return readErr
 	}
-	if write.initiatedShutdown {
-		return write.err
+	if readErr == nil && write.err == nil {
+		return nil
 	}
-	if readErr != nil && !isCleanClose(readErr) {
-		_ = cfg.Session.Close()
+	_ = cfg.Session.Close()
+	switch {
+	case ctx.Err() != nil:
+		return context.Cause(ctx)
+	case write.initiatedShutdown && !closedByPeer(write.err):
+		return write.err
+	case readErr != nil && !closedByPeer(readErr):
 		return fmt.Errorf("read WebTransport stream: %w", readErr)
+	case readErr != nil || write.initiatedShutdown:
+		// The peer closed the session without an error. That close also stops
+		// the writer, so the writer's error is only a result of the close.
+		return nil
 	}
-	if write.err != nil {
-		_ = cfg.Session.Close()
-		return write.err
-	}
-	return nil
+	return write.err
 }
 
 func writeStream(ctx context.Context, stream io.WriteCloser, cfg Config) error {
@@ -306,16 +311,15 @@ func receiveDatagrams(ctx context.Context, cfg Config) error {
 	}
 }
 
-func isCleanClose(err error) bool {
-	if err == nil || errors.Is(err, io.EOF) {
-		return true
-	}
+// closedByPeer reports whether err shows that the peer closed the stream or
+// the session without an error.
+func closedByPeer(err error) bool {
 	var streamErr *webtransport.StreamError
-	if errors.As(err, &streamErr) && streamErr.ErrorCode == 0 {
+	if errors.As(err, &streamErr) && streamErr.Remote && streamErr.ErrorCode == 0 {
 		return true
 	}
 	var sessionErr *webtransport.SessionError
-	return errors.As(err, &sessionErr) && sessionErr.ErrorCode == 0
+	return errors.As(err, &sessionErr) && sessionErr.Remote && sessionErr.ErrorCode == 0
 }
 
 func normalizeDatagramClose(parent context.Context, err error) error {
