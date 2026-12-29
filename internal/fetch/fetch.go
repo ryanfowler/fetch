@@ -181,9 +181,15 @@ func fetch(ctx context.Context, r *Request) (code int, err error) {
 			return 0, err
 		}
 		var cancel context.CancelFunc
-		ctx, cancel = requestBudget.WithContext(ctx, "")
+		ctx, cancel = requestBudget.WithContext(withCallerContext(ctx), "")
 		defer cancel()
-		defer func() { err = contextCauseOr(err, ctx) }()
+		defer func() {
+			// The deadline can pass after a complete response, while the user
+			// reads it in a pager. That is not an error.
+			if err != nil {
+				err = contextCauseOr(err, ctx)
+			}
+		}()
 	}
 	if err := contextCause(ctx); err != nil {
 		return 0, err
@@ -648,20 +654,22 @@ func processResponse(ctx context.Context, r *Request, c *client.Client, resp *ht
 		return 0, contextCauseOr(err, ctx)
 	}
 
+	outputCtx, cancelOutput := outputContext(ctx, responseStream.AtEOF)
+	defer cancelOutput()
 	if body != nil {
 		p := r.PrinterHandle.Stderr()
 		// Explicit raw formatting is an opt-in terminal bypass, just like
 		// -o -. Pipes are already safe because they are not terminals.
 		forceRaw := r.Output == "-" || r.Format == core.FormatOff
 		contentType := resp.Header.Get("Content-Type")
-		err = streamToStdoutWithPagerContent(ctx, body, p, forceRaw, r.NoPager, cc != nil || r.harRecorder != nil, r.Verbosity == core.VSilent, r.Pager, contentType)
+		err = streamToStdoutWithPagerContent(outputCtx, body, p, forceRaw, r.NoPager, cc != nil || r.harRecorder != nil, r.Verbosity == core.VSilent, r.Pager, contentType)
 		if err != nil {
-			return 0, contextCauseOr(err, ctx)
+			return 0, contextCauseOr(err, outputCtx)
 		}
 	}
 
 	// Copy captured bytes to clipboard.
-	cc.finish(ctx, r.PrinterHandle.Stderr())
+	cc.finish(outputCtx, r.PrinterHandle.Stderr())
 
 	// Render timing waterfall after body is fully consumed.
 	if r.Timing && bodyTimer != nil {
@@ -676,6 +684,35 @@ func processResponse(ctx context.Context, r *Request, c *client.Client, resp *ht
 	}
 
 	return exitCode, nil
+}
+
+type callerContextKey struct{}
+
+// withCallerContext records ctx, so that outputContext can find the context
+// that applies without the request deadline.
+func withCallerContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, callerContextKey{}, ctx)
+}
+
+// outputContext returns the context for the output of a response. The request
+// deadline in ctx applies only until bodyDone reports that the complete body
+// was received. After that, a user can read the output in a pager without a
+// time limit. Cancellation by the caller, such as Ctrl-C, always applies.
+func outputContext(ctx context.Context, bodyDone func() bool) (context.Context, context.CancelFunc) {
+	caller, ok := ctx.Value(callerContextKey{}).(context.Context)
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	output, cancel := context.WithCancelCause(caller)
+	stop := context.AfterFunc(ctx, func() {
+		if !bodyDone() {
+			cancel(context.Cause(ctx))
+		}
+	})
+	return output, func() {
+		stop()
+		cancel(nil)
+	}
 }
 
 func formatWithBoundedOutput(p *core.Printer, subsystem string, fn func(*core.Printer) error) ([]byte, error) {
