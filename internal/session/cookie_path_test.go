@@ -3,6 +3,7 @@ package session
 import (
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +65,38 @@ func TestSessionJarReloadKeepsCookieOrder(t *testing.T) {
 				t.Fatalf("cookies = %v, want order %v", got, names)
 			}
 		}
+	}
+}
+
+func TestSessionSavesOtherCookiesWithInvalidRequestPath(t *testing.T) {
+	t.Setenv("FETCH_INTERNAL_SESSIONS_DIR", t.TempDir())
+	sess, err := Load("invalid-path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse("http://example.com/%ff/set")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar := sess.Jar()
+	jar.SetCookies(u, []*http.Cookie{
+		{Name: "good", Value: "1", Path: "/"},
+		{Name: "unsaved", Value: "2"},
+	})
+	if got := len(jar.Cookies(u)); got != 2 {
+		t.Errorf("active cookies = %d, want 2", got)
+	}
+	if err := sess.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if diagnostics := sess.TakeDiagnostics(); len(diagnostics) != 1 || !strings.Contains(diagnostics[0], "unsaved") {
+		t.Errorf("diagnostics = %q, want one for the unsaved cookie", diagnostics)
+	}
+	saved, err := Load("invalid-path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Cookies) != 1 || saved.Cookies[0].Name != "good" {
+		t.Fatalf("saved cookies = %+v, want only good", saved.Cookies)
 	}
 }
