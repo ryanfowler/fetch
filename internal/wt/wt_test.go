@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/webtransport-go"
 	"github.com/ryanfowler/fetch/internal/core"
 )
 
@@ -317,5 +318,68 @@ func TestTerminalWriterEscapesControlsAndKeepsUTF8(t *testing.T) {
 	}
 	if out.String() != "€\\x1b" {
 		t.Fatalf("output %q", out.String())
+	}
+}
+
+type closedByPeerStream struct {
+	fakeStream
+	readErr  error
+	writeErr error
+}
+
+func (s *closedByPeerStream) Read([]byte) (int, error)    { return 0, s.readErr }
+func (s *closedByPeerStream) Write(p []byte) (int, error) { return len(p), s.writeErr }
+
+type closedByPeerSession struct {
+	fakeSession
+	stream io.ReadWriteCloser
+}
+
+func (s *closedByPeerSession) OpenStream(context.Context) (io.ReadWriteCloser, error) {
+	return s.stream, nil
+}
+
+func TestRunStreamPeerCloseWithOpenInput(t *testing.T) {
+	clean := &webtransport.SessionError{Remote: true}
+	failed := &webtransport.SessionError{Remote: true, ErrorCode: 7}
+	local := &webtransport.SessionError{}
+	for _, test := range []struct {
+		name     string
+		readErr  error
+		writeErr error
+		wantErr  error
+	}{
+		{name: "clean close", readErr: clean},
+		{name: "clean close seen by the writer first", readErr: clean, writeErr: clean},
+		{name: "error close", readErr: failed, wantErr: failed},
+		{name: "local close", readErr: local, wantErr: local},
+		{name: "end of file from a write", readErr: io.EOF, writeErr: io.EOF, wantErr: io.EOF},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			// The input stays open until fetch closes it.
+			input, inputWriter := io.Pipe()
+			defer inputWriter.Close()
+			stream := &closedByPeerStream{readErr: test.readErr, writeErr: test.writeErr}
+			cfg := Config{Session: &closedByPeerSession{stream: stream}, Stdout: io.Discard, Stdin: input}
+			if test.writeErr != nil {
+				cfg.InitialPayload, cfg.InitialPayloadSet = []byte("x"), true
+			}
+			if err := Run(ctx, cfg); !errors.Is(err, test.wantErr) {
+				t.Fatalf("Run() = %v, want %v", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestRunStreamCancellationIsNotCleanClose(t *testing.T) {
+	cause := errors.New("stopped by the caller")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(cause)
+	stream := &closedByPeerStream{readErr: &webtransport.SessionError{}}
+	err := Run(ctx, Config{Session: &closedByPeerSession{stream: stream}, Stdout: io.Discard, Stdin: strings.NewReader("x")})
+	if !errors.Is(err, cause) {
+		t.Fatalf("Run() = %v, want %v", err, cause)
 	}
 }
