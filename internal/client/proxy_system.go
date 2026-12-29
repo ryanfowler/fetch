@@ -164,8 +164,15 @@ func windowsSystemProxy(target *url.URL) *url.URL {
 	if systemProxyBypass(target, values["ProxyOverride"]) {
 		return nil
 	}
-	server := values["ProxyServer"]
-	if strings.Contains(server, ";") {
+	host, port := splitSystemProxy(windowsProxyServer(values["ProxyServer"], target))
+	return makeSystemProxy(host, port)
+}
+
+// windowsProxyServer selects the address for target from a ProxyServer value.
+// The value is one address for all protocols, or a list of protocol=address
+// entries. A protocol without an entry connects directly.
+func windowsProxyServer(server string, target *url.URL) string {
+	if strings.ContainsAny(server, ";=") {
 		targetScheme := strings.ToLower(target.Scheme)
 		if targetScheme == "ws" {
 			targetScheme = "http"
@@ -174,14 +181,13 @@ func windowsSystemProxy(target *url.URL) *url.URL {
 		}
 		for _, part := range strings.Split(server, ";") {
 			name, value, found := strings.Cut(part, "=")
-			if found && strings.EqualFold(name, targetScheme) {
-				server = value
-				break
+			if found && strings.EqualFold(strings.TrimSpace(name), targetScheme) {
+				return value
 			}
 		}
+		return ""
 	}
-	host, port := splitSystemProxy(server)
-	return makeSystemProxy(host, port)
+	return server
 }
 
 func parseColonSettings(output string) map[string]string {
@@ -225,9 +231,11 @@ func parseColonSettings(output string) map[string]string {
 func parseRegistrySettings(output string) map[string]string {
 	values := make(map[string]string)
 	for _, line := range strings.Split(output, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 3 {
-			values[fields[0]] = fields[len(fields)-1]
+		// A line has a name, a type, and data that can contain spaces.
+		name, rest, _ := strings.Cut(strings.TrimSpace(line), " ")
+		kind, data, found := strings.Cut(strings.TrimSpace(rest), " ")
+		if found && strings.HasPrefix(kind, "REG_") {
+			values[name] = strings.TrimSpace(data)
 		}
 	}
 	return values
@@ -258,7 +266,10 @@ func splitSystemProxy(value string) (string, int) {
 	if value == "" {
 		return "", 0
 	}
-	if parsed, err := url.Parse("http://" + value); err == nil {
+	if !strings.Contains(value, "://") {
+		value = "http://" + value
+	}
+	if parsed, err := url.Parse(value); err == nil {
 		port, _ := strconv.Atoi(parsed.Port())
 		return parsed.Hostname(), port
 	}
