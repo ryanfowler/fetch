@@ -31,6 +31,7 @@ const (
 type messageQueue struct {
 	items  chan wsMessage
 	tokens chan struct{}
+	full   chan struct{}
 	used   atomic.Int64
 }
 
@@ -43,6 +44,7 @@ func newMessageQueue() *messageQueue {
 	return &messageQueue{
 		items:  make(chan wsMessage, 8),
 		tokens: tokens,
+		full:   make(chan struct{}),
 	}
 }
 
@@ -50,6 +52,10 @@ func newMessageQueue() *messageQueue {
 // done, which returns its bytes to the budget.
 func (q *messageQueue) C() <-chan wsMessage { return q.items }
 
+// Full delivers a value while push waits because the queue is full.
+func (q *messageQueue) Full() <-chan struct{} { return q.full }
+
+// push adds msg to the queue. Only one goroutine may call it.
 func (q *messageQueue) push(ctx context.Context, msg wsMessage) error {
 	if int64(len(msg.data)) > core.MaxWebSocketMessageBytes {
 		return core.LimitError{Subsystem: "WebSocket incoming message", Limit: core.MaxWebSocketMessageBytes}
@@ -57,7 +63,12 @@ func (q *messageQueue) push(ctx context.Context, msg wsMessage) error {
 	n := queueChunks(len(msg.data))
 	acquired := 0
 	for acquired < n {
+		var full chan<- struct{}
+		if len(q.tokens) == 0 {
+			full = q.full
+		}
 		select {
+		case full <- struct{}{}:
 		case <-q.tokens:
 			acquired++
 			q.used.Add(interactiveQueueChunk)
@@ -67,12 +78,19 @@ func (q *messageQueue) push(ctx context.Context, msg wsMessage) error {
 		}
 	}
 
-	select {
-	case q.items <- msg:
-		return nil
-	case <-ctx.Done():
-		q.release(acquired)
-		return ctx.Err()
+	for {
+		var full chan<- struct{}
+		if len(q.items) == cap(q.items) {
+			full = q.full
+		}
+		select {
+		case full <- struct{}{}:
+		case q.items <- msg:
+			return nil
+		case <-ctx.Done():
+			q.release(acquired)
+			return ctx.Err()
+		}
 	}
 }
 

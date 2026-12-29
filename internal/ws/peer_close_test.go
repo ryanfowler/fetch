@@ -68,9 +68,10 @@ func (c *failedWriteConn) Read(p []byte) (int, error) {
 	return c.Conn.Read(p)
 }
 
-func TestPipedWriteErrorPrefersPeerClose(t *testing.T) {
+func TestWriteErrorPrefersPeerClose(t *testing.T) {
 	tests := []struct {
 		name    string
+		initial bool                 // write an initial message, not stdin
 		code    websocket.StatusCode // 0 keeps the connection open
 		wantErr string
 	}{
@@ -78,6 +79,9 @@ func TestPipedWriteErrorPrefersPeerClose(t *testing.T) {
 		{name: "no status", code: websocket.StatusNoStatusRcvd},
 		{name: "policy violation", code: websocket.StatusPolicyViolation, wantErr: "bad message"},
 		{name: "no close frame", wantErr: "write WebSocket message: "},
+		{name: "initial, normal closure", initial: true, code: websocket.StatusNormalClosure},
+		{name: "initial, policy violation", initial: true, code: websocket.StatusPolicyViolation, wantErr: "bad message"},
+		{name: "initial, no close frame", initial: true, wantErr: "write initial WebSocket message: "},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -127,12 +131,17 @@ func TestPipedWriteErrorPrefersPeerClose(t *testing.T) {
 			close(start)
 
 			var stdout strings.Builder
-			err = Run(ctx, Config{
+			cfg := Config{
 				Conn:   conn,
-				Stdin:  strings.NewReader("line\n"),
 				Stdout: core.TestPrinter(false).NewWriter(&stdout),
 				Stderr: core.TestPrinter(false),
-			})
+			}
+			if tt.initial {
+				cfg.InitialMsg = []byte("initial")
+			} else {
+				cfg.Stdin = strings.NewReader("line\n")
+			}
+			err = Run(ctx, cfg)
 			if tt.wantErr == "" && err != nil {
 				t.Fatalf("Run() error = %v, want nil", err)
 			}
