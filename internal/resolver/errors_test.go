@@ -25,7 +25,7 @@ func assertBootstrapFailureIsAuthenticated(t *testing.T, err error) {
 	if !errors.As(err, &bootstrap) {
 		t.Fatalf("error = %v, want a bootstrap error", err)
 	}
-	classified := classifyDiscoveryError(err, true)
+	classified := classifyDiscoveryError(t.Context(), err, true)
 	if DiscoveryFailure(classified) != DiscoveryFailureAuthenticated || MayDowngrade(classified) {
 		t.Fatalf("classified = %v (downgrade %t), want a non-downgradable authenticated failure", DiscoveryFailure(classified), MayDowngrade(classified))
 	}
@@ -109,7 +109,7 @@ func TestLookupHTTPSRecordsReturnsTypedNXDOMAIN(t *testing.T) {
 		t.Fatalf("LookupHTTPSRecords() error = %v, want a typed NXDOMAIN", err)
 	}
 	// The same answer from a verified resolver is still a negative answer.
-	if got := DiscoveryFailure(classifyDiscoveryError(err, true)); got != DiscoveryFailureNXDOMAIN {
+	if got := DiscoveryFailure(classifyDiscoveryError(t.Context(), err, true)); got != DiscoveryFailureNXDOMAIN {
 		t.Fatalf("classified = %v, want NXDOMAIN", got)
 	}
 }

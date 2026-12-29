@@ -127,26 +127,76 @@ func TestResolveHTTPSDelayedTargetSupplementsHints(t *testing.T) {
 }
 
 func TestDiscoverServiceLimitsTimeOfStreamQueries(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		// The server accepts the connection and never answers.
-		res := New(Config{
-			Endpoint: &Endpoint{Transport: TransportTCP, ConnectHost: "192.0.2.1", Port: 53},
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				client, server := net.Pipe()
-				go func() { _, _ = io.Copy(io.Discard, server) }()
-				t.Cleanup(func() { _ = server.Close() })
-				return client, nil
-			},
+	plaintext := &Endpoint{Transport: TransportTCP, ConnectHost: "192.0.2.1", Port: 53}
+	verified := &Endpoint{Transport: TransportTLS, ConnectHost: "192.0.2.1", Port: 853, TLSServerName: "192.0.2.1", VerifyTLS: true, Security: SecurityVerifiedEncrypted}
+	for _, test := range []struct {
+		name      string
+		endpoint  *Endpoint
+		timeout   time.Duration // of the caller; zero for none
+		cancel    time.Duration // time until the caller cancels; zero for never
+		want      error
+		elapsed   time.Duration
+		kind      DiscoveryFailureKind
+		downgrade bool
+	}{
+		// The internal limit is a transport failure of the resolver.
+		{name: "limit", endpoint: plaintext, want: context.DeadlineExceeded, elapsed: dnsTransactionTimeout, kind: DiscoveryFailureUnauthenticated, downgrade: true},
+		{name: "limit of verified resolver", endpoint: verified, want: context.DeadlineExceeded, elapsed: dnsTransactionTimeout, kind: DiscoveryFailureAuthenticated},
+		{name: "limit before caller deadline", endpoint: plaintext, timeout: time.Minute, want: context.DeadlineExceeded, elapsed: dnsTransactionTimeout, kind: DiscoveryFailureUnauthenticated, downgrade: true},
+		// The end of the caller's context is not.
+		{name: "caller deadline", endpoint: plaintext, timeout: time.Second, want: context.DeadlineExceeded, elapsed: time.Second},
+		{name: "caller deadline with verified resolver", endpoint: verified, timeout: time.Second, want: context.DeadlineExceeded, elapsed: time.Second},
+		{name: "caller cancellation", endpoint: plaintext, cancel: time.Second, want: context.Canceled, elapsed: time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// The server accepts the connection and never answers.
+				res := New(Config{
+					Endpoint: test.endpoint,
+					DialContext: func(context.Context, string, string) (net.Conn, error) {
+						client, server := net.Pipe()
+						go func() { _, _ = io.Copy(io.Discard, server) }()
+						t.Cleanup(func() { _ = server.Close() })
+						return client, nil
+					},
+				})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if test.timeout > 0 {
+					ctx, cancel = context.WithTimeout(ctx, test.timeout)
+					defer cancel()
+				}
+				if test.cancel > 0 {
+					time.AfterFunc(test.cancel, cancel)
+				}
+				started := time.Now()
+				_, err := res.DiscoverHTTPS(ctx, "example.com", 443, nil)
+				if !errors.Is(err, test.want) {
+					t.Errorf("error = %v, want %v", err, test.want)
+				}
+				if DiscoveryFailure(err) != test.kind || MayDowngrade(err) != test.downgrade {
+					t.Errorf("kind = %d, may downgrade = %t, want %d, %t", DiscoveryFailure(err), MayDowngrade(err), test.kind, test.downgrade)
+				}
+				if elapsed := time.Since(started); elapsed != test.elapsed {
+					t.Errorf("discovery took %s, want %s", elapsed, test.elapsed)
+				}
+			})
 		})
-		started := time.Now()
-		_, err := res.DiscoverHTTPS(t.Context(), "example.com", 443, nil)
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("error = %v, want a deadline error", err)
-		}
-		if elapsed := time.Since(started); elapsed != dnsTransactionTimeout {
-			t.Errorf("discovery took %s, want %s", elapsed, dnsTransactionTimeout)
-		}
-	})
+	}
+}
+
+// Address hints stay usable when the address lookup reaches its own limit.
+func TestResolveHTTPSKeepsHintsAfterAddressLookupLimit(t *testing.T) {
+	answers := []Record{{Owner: mustName(t, "origin.example"), Type: dnsTypeHTTPS, Class: 1, RData: svcbRData(1, nil, svcbParam(svcParamIPv4Hint, []byte{192, 0, 2, 1}))}}
+	records := func(context.Context, string) ([]Record, error) { return answers, nil }
+	addresses := func(context.Context, string) ([]net.IPAddr, error) { return nil, context.DeadlineExceeded }
+	result, err := ResolveHTTPS(t.Context(), "origin.example", records, addresses, ServiceDiscoveryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Candidates) != 1 || len(result.Candidates[0].Addresses) != 1 {
+		t.Fatalf("candidates = %+v, want one with the hint address", result.Candidates)
+	}
 }
 
 func TestDiscoveryDowngradePolicy(t *testing.T) {
@@ -175,7 +225,7 @@ func TestDiscoveryDowngradePolicy(t *testing.T) {
 		{"authenticated system not found", &net.DNSError{Err: "no such host", Name: "x.example", IsNotFound: true}, true, DiscoveryFailureAuthenticated, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			wrapped := classifyDiscoveryError(test.err, test.authenticated)
+			wrapped := classifyDiscoveryError(t.Context(), test.err, test.authenticated)
 			if DiscoveryFailure(wrapped) != test.kind || MayDowngrade(wrapped) != test.want {
 				t.Fatalf("classified = %v/%v, want %v/%v", DiscoveryFailure(wrapped), MayDowngrade(wrapped), test.kind, test.want)
 			}
