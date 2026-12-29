@@ -479,6 +479,16 @@ This sets the header:
 Range: bytes=0-499, 1000-1499
 ```
 
+### Compressed Responses
+
+A range of a compressed response is a fragment, and `fetch` cannot decode it.
+For this reason, a range request in the `auto` compression mode sends
+`Accept-Encoding: identity`. The range then applies to the uncompressed bytes.
+
+An explicit `Accept-Encoding` header or another `--compress` mode does not
+change. If a `206 Partial Content` response to a range request is compressed,
+`fetch` writes its bytes without decoding them.
+
 ### Use Cases
 
 - Resume interrupted downloads

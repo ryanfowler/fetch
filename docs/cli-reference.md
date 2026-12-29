@@ -747,6 +747,11 @@ fetch -r 0-1023 example.com/file.bin
 fetch -r 0-499 -r 1000-1499 example.com/file.bin
 ```
 
+In the `auto` compression mode, a range request sends
+`Accept-Encoding: identity`, because a fragment of a compressed response cannot
+be decoded. If a `206` response to a range request is compressed, `fetch` does
+not decode it.
+
 ## Verbosity
 
 ### `-v, --verbose`
